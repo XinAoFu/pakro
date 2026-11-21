@@ -278,7 +278,7 @@ impl Record {
             ReclaimId::Language(key) => {
                 let m: LanguageManifest = serde_json::from_slice(&bytes)?;
                 ensure!(
-                    matches!(m.schema, 1 | 2 | 3) && m.key == key,
+                    matches!(m.schema, 1 | 2 | 3 | 4) && m.key == key,
                     "reclaim language identity differs"
                 );
                 let spec =

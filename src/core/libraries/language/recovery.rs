@@ -2,13 +2,12 @@
 
 use super::manifest::{DiskIdentity, LanguageManifest, LockRegistration};
 use super::repository::{PublishedLanguage, manifest_name, registration_name, uid};
-use crate::artifact_snapshot::{VerifiedArtifact, cached_verified_artifact};
 use crate::packages::python_environment::prefix::verify::{
     InventoryRoot, PrefixInventoryLimits, TreeInventory, TreeInventoryEntry, TreeInventoryKind,
     observe_tree_inventory,
 };
 use crate::programs::OperationContext;
-use eyre::{ContextCompat, Result, ensure};
+use eyre::{Context, ContextCompat, Result, ensure};
 use nix::fcntl::{OFlag, openat};
 use nix::sys::stat::{Mode, fchmod};
 use nix::unistd::{UnlinkatFlags, unlinkat};
@@ -522,25 +521,26 @@ fn archive_bytes(
     permit: &RecoveryPermit<'_>,
     original: &[TreeInventoryEntry],
 ) -> Result<Vec<Vec<u8>>> {
-    let source = permit.target.spec().plan().source();
+    let filename = permit.target.spec().plan().filename();
+    ensure!(
+        filename.ends_with(".tar.gz"),
+        "bytecode recovery requires the original gzip archive"
+    );
     let cache = permit
         .context
         .requested_cache_root()
         .join("python/native-v1");
-    let mut artifact: VerifiedArtifact = cached_verified_artifact(
-        source.filename(),
-        source.digest(),
-        &cache,
-        MAX_ARCHIVE_BYTES,
-    )?
-    .context("verified local Python archive is missing; recovery does not download")?;
+    let archive_path = cache.join(filename);
+    let mut artifact = std::fs::OpenOptions::new()
+        .read(true)
+        .open(&archive_path)
+        .with_context(|| {
+            format!("local Python archive is missing at {}; recovery does not download", archive_path.display())
+        })?;
+    let meta = artifact.metadata()?;
     ensure!(
-        artifact.filename() == source.filename() && artifact.digest() == source.digest(),
-        "recovery archive identity differs"
-    );
-    ensure!(
-        source.filename().ends_with(".tar.gz"),
-        "bytecode recovery requires the original gzip archive"
+        meta.is_file() && meta.len() <= MAX_ARCHIVE_BYTES,
+        "local Python archive is invalid or exceeds byte budget"
     );
     artifact.rewind()?;
     let mut input = ControlledRead {

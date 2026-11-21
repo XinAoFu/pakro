@@ -52,6 +52,11 @@ pub(in crate::libraries) fn layout_key_for(
             language,
             graph,
         )),
+        7 => Ok(hash_layout_key(
+            b"pakro.shared-conda-layout.v3\0",
+            language,
+            graph,
+        )),
         _ => eyre::bail!("unsupported shared layout recipe"),
     }
 }
@@ -121,59 +126,13 @@ pub(super) fn startup_environment(prefix: &Path) -> Result<String> {
     ))
 }
 
-pub(crate) fn prepare_layout(
+/// Prepare and publish a closed wheel batch while retaining its external dependencies.
+pub(crate) fn prepare_package_batch(
     context: &OperationContext,
     language: &LanguageLease,
-    graph: [u8; 32],
-    sources: Vec<(PackageFacts, InspectedWheelArchive)>,
-) -> Result<LayoutLease> {
-    prepare_layout_with_sources(
-        context,
-        language,
-        graph,
-        sources
-            .into_iter()
-            .map(|(facts, archive)| (facts, SharedRegistryPackageSource::Archive(archive)))
-            .collect(),
-    )
-}
-
-pub(crate) fn prepare_layout_with_sources(
-    context: &OperationContext,
-    language: &LanguageLease,
-    graph: [u8; 32],
     mut sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
-) -> Result<LayoutLease> {
-    context.checkpoint()?;
-    language.check_binding()?;
-    let mut held = Vec::new();
-    for (facts, source) in &sources {
-        if let SharedRegistryPackageSource::Existing(package) = source {
-            package.ensure_library_context(context)?;
-            ensure!(
-                package.manifest().language == Some(language.key().fingerprint())
-                    && package.manifest().facts.name == facts.name
-                    && package.manifest().facts.version == facts.version
-                    && package.manifest().facts.source == facts.source
-                    && package.manifest().facts.artifact == facts.artifact,
-                "published source identity differs from the requested layout member"
-            );
-            // A protected old tree may be a source for a new graph-derived
-            // key. It is not already a member of the target layout.
-            if package.manifest().facts == *facts {
-                held.push(package.clone());
-            }
-        }
-    }
-    for &recipe in reusable_recipes() {
-        let key = layout_key_for(recipe, language.key().fingerprint(), graph)?;
-        if let Some(existing) = acquire_layout_with_held_inputs(context, key, language, &held)
-            .wrap_err("validating an existing shared layout with held members")?
-        {
-            return Ok(existing);
-        }
-    }
-    drop(held);
+    external: &[super::lease::PackageLease],
+) -> Result<Vec<super::lease::PackageLease>> {
     ensure!(
         context.policy().writes.libraries,
         "operation policy forbids package library writes"
@@ -185,6 +144,11 @@ pub(crate) fn prepare_layout_with_sources(
     sources.sort_by(|a, b| a.0.key.cmp(&b.0.key));
     let mut identities = BTreeSet::new();
     let mut names = BTreeSet::new();
+    for package in external {
+        package.ensure_library_context(context)?;
+        package.check_binding()?;
+        identities.insert(package.manifest().key());
+    }
     for (facts, _) in &sources {
         ensure!(
             identities.insert(facts.key) && names.insert(facts.name.clone()),
@@ -306,6 +270,64 @@ pub(crate) fn prepare_layout_with_sources(
         );
     }
     packages.sort_by_key(|p| p.manifest().key());
+    for package in external { package.check_binding()?; }
+    Ok(packages)
+}
+
+pub(crate) fn prepare_layout(
+    context: &OperationContext,
+    language: &LanguageLease,
+    graph: [u8; 32],
+    sources: Vec<(PackageFacts, InspectedWheelArchive)>,
+) -> Result<LayoutLease> {
+    prepare_layout_with_sources(
+        context,
+        language,
+        graph,
+        sources
+            .into_iter()
+            .map(|(facts, archive)| (facts, SharedRegistryPackageSource::Archive(archive)))
+            .collect(),
+    )
+}
+
+pub(crate) fn prepare_layout_with_sources(
+    context: &OperationContext,
+    language: &LanguageLease,
+    graph: [u8; 32],
+    sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
+) -> Result<LayoutLease> {
+    context.checkpoint()?;
+    language.check_binding()?;
+    let mut held = Vec::new();
+    for (facts, source) in &sources {
+        if let SharedRegistryPackageSource::Existing(package) = source {
+            package.ensure_library_context(context)?;
+            ensure!(
+                package.manifest().language == Some(language.key().fingerprint())
+                    && package.manifest().facts.name == facts.name
+                    && package.manifest().facts.version == facts.version
+                    && package.manifest().facts.source == facts.source
+                    && package.manifest().facts.artifact == facts.artifact,
+                "published source identity differs from the requested layout member"
+            );
+            // A protected old tree may be a source for a new graph-derived
+            // key. It is not already a member of the target layout.
+            if package.manifest().facts == *facts {
+                held.push(package.clone());
+            }
+        }
+    }
+    for &recipe in reusable_recipes() {
+        let key = layout_key_for(recipe, language.key().fingerprint(), graph)?;
+        if let Some(existing) = acquire_layout_with_held_inputs(context, key, language, &held)
+            .wrap_err("validating an existing shared layout with held members")?
+        {
+            return Ok(existing);
+        }
+    }
+    drop(held);
+    let packages = prepare_package_batch(context, language, sources, &[])?;
     let mut visible_files = BTreeMap::new();
     for package in &packages {
         for entry in package.manifest().storage.inventory.entries() {

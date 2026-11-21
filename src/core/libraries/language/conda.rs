@@ -1,38 +1,43 @@
 //! Publish one Conda Python payload through the ordinary language owner.
 use super::lease::LanguageLease;
-use super::publication::{publish_language, verify_conda_language};
+use super::publication::{VerifiedLanguage, verify_conda_language};
 use super::repository::{LanguageInstallSpec, LanguageRepository, LanguageReservation};
 use crate::artifact_snapshot::VerifiedArtifact;
-use crate::libraries::package::lease::PackageLease;
+use crate::libraries::package::manifest::PackageManifest;
 use crate::packages::conda_artifact::CondaTree;
 use crate::programs::OperationContext;
 use eyre::{ContextCompat, Result, ensure};
 use rattler_conda_types::{Platform, package::PathType, prefix::Prefix};
 use std::os::unix::fs::PermissionsExt;
 
-/// The caller retains each verified package tree and its actual published
-/// lease while the shared language payload and its runtime libraries are built.
-pub(crate) async fn install_conda(
+pub(crate) enum CondaLanguagePreparation {
+    Existing(LanguageLease),
+    Prepared(VerifiedLanguage),
+}
+
+/// Runtime packages may be held Ready objects or members prepared in this group.
+/// The caller keeps their actual protection through the complete publication.
+pub(crate) async fn prepare_conda(
     context: &OperationContext,
     artifact: &VerifiedArtifact,
     python: &CondaTree,
-    runtime_packages: &[(&PackageLease, &CondaTree)],
-) -> Result<LanguageLease> {
+    runtime_packages: &[(&PackageManifest, &CondaTree)],
+) -> Result<CondaLanguagePreparation> {
     let record = python.record();
     let plan =
         crate::plugins::core::python::native::pipeline::RuntimeInstallPlan::from_conda_record(
             record,
         )?;
     let spec = LanguageInstallSpec::from_plan(&plan, false)?;
+    let source = plan
+        .verified_source()
+        .context("Conda Python source artifact is missing")?;
     ensure!(
-        artifact.filename() == plan.source().filename()
-            && artifact.digest() == plan.source().digest(),
+        artifact.filename() == source.filename() && artifact.digest() == source.digest(),
         "Conda Python tree differs from its fixed artifact"
     );
-    let mut dependencies = Vec::with_capacity(runtime_packages.len());
-    for &(lease, tree) in runtime_packages {
-        lease.ensure_library_context(context)?;
-        lease.check_binding()?;
+    let mut keys = Vec::with_capacity(runtime_packages.len());
+    for &(manifest, tree) in runtime_packages {
         let package = &tree.record().package_record;
         let digest = pakro_store::Digest::Sha256(
             package
@@ -41,19 +46,15 @@ pub(crate) async fn install_conda(
                 .into(),
         );
         ensure!(
-            lease.manifest().artifact()? == digest
-                && lease.manifest().name() == package.name.as_normalized()
-                && lease.manifest().version() == package.version.to_string()
-                && lease.manifest().facts.source
+            manifest.artifact()? == digest
+                && manifest.name() == package.name.as_normalized()
+                && manifest.version() == package.version.to_string()
+                && manifest.facts.source
                     == crate::libraries::package::conda::record_source(tree.record())?,
             "Conda runtime package differs from its published dependency"
         );
-        dependencies.push(lease.clone());
+        keys.push(manifest.key());
     }
-    let mut keys: Vec<_> = dependencies
-        .iter()
-        .map(|lease| lease.manifest().key())
-        .collect();
     keys.sort_unstable();
     keys.dedup();
     let repository = LanguageRepository::open_writer(context)?;
@@ -64,7 +65,7 @@ pub(crate) async fn install_conda(
                     && lease.runtime_dependencies() == keys.as_slice(),
                 "installed Conda Python has different fixed runtime dependencies"
             );
-            return Ok(lease);
+            return Ok(CondaLanguagePreparation::Existing(lease));
         }
         LanguageReservation::Build(owner) => owner,
     };
@@ -153,7 +154,7 @@ pub(crate) async fn install_conda(
             }
         }
     }
-    publish_language(verify_conda_language(owner, artifact, dependencies).await?)
+    Ok(CondaLanguagePreparation::Prepared(verify_conda_language(owner, artifact, keys).await?))
 }
 
 #[cfg(test)]

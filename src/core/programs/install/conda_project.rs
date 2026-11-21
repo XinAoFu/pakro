@@ -12,10 +12,10 @@ use rattler_conda_types::{
 
 use crate::libraries::language::repository::{LanguageInstallSpec, LanguageRepository};
 use crate::libraries::language::source::PythonRuntimeSource;
-use crate::libraries::package::lease::{PackageLease, acquire_package};
+use crate::libraries::package::lease::acquire_package;
 use crate::libraries::project::snapshot::ObservedProjectInputs;
 use crate::libraries::project::state::ExpectedProjectState;
-use crate::packages::conda_artifact::{self, CondaTree};
+use crate::packages::conda_artifact;
 use crate::packages::python_environment::model::{
     PackageGraphEdge, PackageGraphNode, PackageGraphRecord,
 };
@@ -185,74 +185,19 @@ fn project_root_indices(
 fn visit(
     name: &str,
     records: &BTreeMap<String, &RepoDataRecord>,
-    visiting: &mut BTreeSet<String>,
-    done: &mut BTreeSet<String>,
-    order: &mut Vec<String>,
+    reached: &mut BTreeSet<String>,
 ) -> Result<()> {
-    if done.contains(name) || name.starts_with("__") || name == "python" {
+    if name.starts_with("__") || name == "python" || !reached.insert(name.to_owned()) {
         return Ok(());
     }
-    ensure!(
-        visiting.insert(name.to_owned()),
-        "Conda dependency cycle revisits {name}; active packages [{}]; cycle installation is not supported yet",
-        visiting.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
-    );
-    let record = records
-        .get(name)
-        .context("Conda dependency is absent from its locked graph")?;
-    for dependency in dependencies(record)? {
-        visit(&dependency, records, visiting, done, order)?;
-    }
-    visiting.remove(name);
-    done.insert(name.to_owned());
-    order.push(name.to_owned());
+    let record = records.get(name).context("Conda dependency is absent from its locked graph")?;
+    for dependency in dependencies(record)? { visit(&dependency, records, reached)?; }
     Ok(())
 }
 
-async fn publish_package(
-    context: &OperationContext,
-    record: &RepoDataRecord,
-    records: &[RepoDataRecord],
-    leases: &BTreeMap<String, PackageLease>,
-    language: Option<&crate::libraries::language::lease::LanguageLease>,
-    transport: &mut Option<pakro_index::artifact::ArtifactTransport>,
-    project_package: bool,
-) -> Result<(PackageLease, Option<CondaTree>)> {
-    let key = crate::libraries::package::conda::package_key(record, records)?;
-    if let Some(existing) = acquire_package(context, key)? {
-        ensure!(
-            existing.manifest().conda.as_ref() == Some(record),
-            "published Conda package differs from its fixed record"
-        );
-        return Ok((existing, None));
-    }
-    let mut artifact = conda_artifact::acquire(context, record, transport).await?;
-    let tree = if project_package {
-        conda_artifact::extract_project(context, &mut artifact, record)?
-    } else {
-        conda_artifact::extract(context, &mut artifact, record)?
-    };
-    let mut held = Vec::new();
-    for name in dependencies(record)? {
-        if name == "python" || name.starts_with("__") {
-            continue;
-        }
-        held.push(
-            leases
-                .get(&name)
-                .context("Conda package dependency is not published")?
-                .clone(),
-        );
-    }
-    let lease = crate::libraries::package::conda::publish_conda_package(
-        context,
-        &mut artifact,
-        &tree,
-        records,
-        &held,
-        language,
-    )?;
-    Ok((lease, Some(tree)))
+#[derive(Debug)]
+pub(crate) struct CondaInstallResult {
+    pub(crate) warnings: Vec<String>,
 }
 
 pub(crate) async fn install(
@@ -261,7 +206,7 @@ pub(crate) async fn install(
     requests: &[PackageInstallRequest],
     expected: &ExpectedProjectState,
     admission: &CondaAdmission,
-) -> Result<()> {
+) -> Result<CondaInstallResult> {
     let conda_requests: Vec<_> = requests.iter().filter(|request| request.source == PackageSource::Conda).cloned().collect();
     let pypi_requests: Vec<_> = requests.iter().filter(|request| request.source == PackageSource::Pypi).cloned().collect();
     let path = crate::programs::python::project_lock_path(observed)?;
@@ -271,6 +216,15 @@ pub(crate) async fn install(
         .fixed_lock_target()
         .map(|target| target.to_path_buf())
         .unwrap_or_else(|| path.clone());
+    let project_identity = crate::libraries::project::identity::ProjectIdentity::from_observation(observed)?;
+    let project_repository = crate::libraries::project::repository::ProjectRepository::open_writer(context)?;
+    expected.ensure_current(project_repository.model())?;
+    let project_writer = project_repository.writer()?;
+    let project_lock = crate::programs::shared::commit::open_project_lock_with_requirement(
+        &project_writer, &project_identity, expected.was_registered(),
+    )?;
+    let project_guard = project_writer.control(pakro_store::control::ControlLimits::default())?
+        .acquire_project(&project_lock)?;
     let bound = BoundPythonLock::bind_fixed_conda(
         &bind_target,
         observed.document(&path),
@@ -458,37 +412,16 @@ pub(crate) async fn install(
         );
     }
     let python_record = *by_name.get("python").context("Conda graph has no Python")?;
+    let groups = dependency_groups::dependency_groups(&locked.records)?;
+    let activation_order = groups.iter().flat_map(|group| group.members.iter().cloned()).collect::<Vec<_>>();
+    let order = activation_order.iter().filter(|name| name.as_str() != "python").cloned().collect::<Vec<_>>();
     let mut runtime = BTreeSet::new();
-    let mut runtime_order = Vec::new();
-    let mut visiting = BTreeSet::new();
-    for name in dependencies(python_record)? {
-        visit(
-            &name,
-            &by_name,
-            &mut visiting,
-            &mut runtime,
-            &mut runtime_order,
-        )?;
+    for name in dependencies(python_record)? { visit(&name, &by_name, &mut runtime)?; }
+    let runtime_order = order.iter().filter(|name| runtime.contains(*name)).cloned().collect::<Vec<_>>();
+    let mut project_packages = BTreeSet::new();
+    for name in order.iter().filter(|name| !runtime.contains(*name)) {
+        visit(name, &by_name, &mut project_packages)?;
     }
-    let mut order = runtime_order.clone();
-    let mut done = runtime.clone();
-    for name in by_name.keys() {
-        visit(name, &by_name, &mut visiting, &mut done, &mut order)?;
-    }
-    let mut python_bound = BTreeSet::new();
-    for name in &order {
-        if dependencies(by_name[name])?
-            .iter()
-            .any(|dependency| dependency == "python" || python_bound.contains(dependency))
-        {
-            python_bound.insert(name.clone());
-        }
-    }
-    ensure!(
-        runtime.is_disjoint(&python_bound),
-        "Conda Python and its runtime packages form a dependency cycle [{}]; this is not supported yet",
-        std::iter::once("python").chain(runtime.intersection(&python_bound).map(String::as_str)).collect::<Vec<_>>().join(", ")
-    );
 
     let spec = LanguageInstallSpec::from_plan(
         &crate::plugins::core::python::native::pipeline::RuntimeInstallPlan::from_conda_record(
@@ -502,82 +435,106 @@ pub(crate) async fn install(
     );
     let mut leases = BTreeMap::new();
     let mut trees = BTreeMap::new();
+    let mut pending = BTreeMap::new();
     let mut transport = None;
-    for name in &runtime_order {
-        let (lease, tree) = publish_package(
-            context,
-            by_name[name],
-            &locked.records,
-            &leases,
-            None,
-            &mut transport,
-            false,
-        )
-        .await?;
-        if let Some(tree) = tree {
-            trees.insert(name.clone(), tree);
+    for name in &order {
+        let record = by_name[name];
+        let key = crate::libraries::package::conda::package_key(record, &locked.records)?;
+        if let Some(existing) = acquire_package(context, key)? {
+            ensure!(existing.manifest().conda.as_ref() == Some(record),
+                "published Conda package differs from its fixed record");
+            leases.insert(name.clone(), existing);
+            continue;
         }
-        leases.insert(name.clone(), lease);
+        let mut artifact = conda_artifact::acquire(context, record, &mut transport).await?;
+        let tree = if project_packages.contains(name) {
+            conda_artifact::extract_project(context, &mut artifact, record)?
+        } else {
+            conda_artifact::extract(context, &mut artifact, record)?
+        };
+        pending.insert(name.clone(), crate::libraries::package::conda::prepare_conda_package(
+            context, &mut artifact, &tree, &locked.records, &spec,
+        )?);
+        trees.insert(name.clone(), tree);
     }
-    let mut expected_runtime = runtime_order
-        .iter()
-        .map(|name| leases[name].manifest().key())
-        .collect::<Vec<_>>();
+    let mut expected_runtime = runtime_order.iter().map(|name|
+        leases.get(name).map(|lease| lease.manifest()).unwrap_or_else(|| &pending[name].manifest).key()
+    ).collect::<Vec<_>>();
     expected_runtime.sort_unstable();
     expected_runtime.dedup();
-    let language = if let Some(lease) = repository.acquire_existing(&spec)? {
-        ensure!(
-            lease.spec().plan().conda_record() == spec.plan().conda_record()
-                && lease.runtime_dependencies() == expected_runtime.as_slice(),
-            "installed Conda Python has different fixed dependencies"
-        );
-        lease
+    let mut ready_language = repository.acquire_existing(&spec)?;
+    let mut prepared_language = None;
+    if let Some(language) = &ready_language {
+        ensure!(language.spec().plan().conda_record() == spec.plan().conda_record()
+            && language.runtime_dependencies() == expected_runtime.as_slice(),
+            "installed Conda Python has different fixed dependencies");
     } else {
         let mut artifact = conda_artifact::acquire(context, python_record, &mut transport).await?;
         let tree = conda_artifact::extract(context, &mut artifact, python_record)?;
         for name in &runtime_order {
             if !trees.contains_key(name) {
-                let mut artifact =
-                    crate::libraries::package::conda::held_conda_artifact(context, &leases[name])?;
-                trees.insert(
-                    name.clone(),
-                    conda_artifact::extract(context, &mut artifact, by_name[name])?,
-                );
+                let mut artifact = crate::libraries::package::conda::held_conda_artifact(context, &leases[name])?;
+                trees.insert(name.clone(), conda_artifact::extract(context, &mut artifact, by_name[name])?);
             }
         }
-        let runtime_packages = runtime_order
-            .iter()
-            .map(|name| (&leases[name], &trees[name]))
-            .collect::<Vec<_>>();
-        crate::libraries::language::conda::install_conda(
-            context,
-            &artifact,
-            &tree,
-            &runtime_packages,
-        )
-        .await?
-    };
-    drop(held_existing_language);
-    for name in order.iter().filter(|name| !runtime.contains(*name)) {
-        let bound_language = dependencies(by_name[name])?
-            .iter()
-            .any(|dependency| dependency == "python")
-            .then_some(&language);
-        let (lease, tree) = publish_package(
-            context,
-            by_name[name],
-            &locked.records,
-            &leases,
-            bound_language,
-            &mut transport,
-            true,
-        )
-        .await?;
-        if let Some(tree) = tree {
-            trees.insert(name.clone(), tree);
+        let runtime_packages = runtime_order.iter().map(|name| (
+            leases.get(name).map(|lease| lease.manifest()).unwrap_or_else(|| &pending[name].manifest), &trees[name],
+        )).collect::<Vec<_>>();
+        match crate::libraries::language::conda::prepare_conda(context, &artifact, &tree, &runtime_packages).await? {
+            crate::libraries::language::conda::CondaLanguagePreparation::Existing(language) => ready_language = Some(language),
+            crate::libraries::language::conda::CondaLanguagePreparation::Prepared(language) => prepared_language = Some(language),
         }
-        leases.insert(name.clone(), lease);
     }
+    let preparation = if pending.is_empty() { None } else {
+        Some(crate::programs::shared::lock_transaction::prepare_package_publication(
+            context, observed, expected, &project_writer, &project_lock, &project_guard,
+            uuid::Uuid::now_v7(), bound.document_session(),
+            &mut pending.values_mut().map(|member| (&mut member.prefix, &member.manifest)).collect::<Vec<_>>(),
+            &leases.values().cloned().collect::<Vec<_>>(), ready_language.as_ref(), prepared_language.as_ref(),
+        )?)
+    };
+    // Preserve all original EX owners until every member, including Python, is Ready.
+    let pending_names = pending.keys().cloned().collect::<Vec<_>>();
+    let mut published = Vec::new();
+    let mut competing_publication = false;
+    for name in &order {
+        if let Some(member) = pending.remove(name) {
+            match member.publish() {
+                Ok(owner) => published.push(owner),
+                Err(error) if error.is::<crate::packages::python_environment::prefix::SharedPublicationConflict>() => {
+                    competing_publication = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    if competing_publication {
+        // A winner may still own another group's EX. Release all of ours before waiting for SH.
+        drop(published);
+        drop(pending);
+        drop(prepared_language.take());
+        preparation.as_ref().expect("pending packages have a preparation record").resume(context)?;
+    } else {
+        let published_language = prepared_language.take().map(|language|
+            crate::libraries::language::publication::publish_language_owned(language, || Ok(()))
+        ).transpose()?;
+        drop(published_language);
+        drop(published);
+    }
+    for name in pending_names {
+        let key = crate::libraries::package::conda::package_key(by_name[&name], &locked.records)?;
+        leases.insert(name, acquire_package(context, key)?.context("published Conda package is missing")?);
+    }
+    let language = match ready_language {
+        Some(language) => language,
+        None => repository.acquire_existing(&spec)?.context("published Conda Python is missing")?,
+    };
+    if let Some(preparation) = preparation {
+        preparation.complete()?;
+    }
+    drop((project_guard, project_lock, project_writer, project_repository));
+    drop(held_existing_language);
     let names = by_name
         .keys()
         .filter(|name| name.as_str() != "python")
@@ -620,9 +577,9 @@ pub(crate) async fn install(
         .iter()
         .map(|name| leases[name].clone())
         .collect::<Vec<_>>();
-    let projected_names = order
+    let projected_names = activation_order
         .iter()
-        .filter(|name| !runtime.contains(*name))
+        .filter(|name| project_packages.contains(*name))
         .cloned()
         .collect::<Vec<_>>();
     let mut mixed = None;
@@ -775,6 +732,13 @@ pub(crate) async fn install(
     if let Some(mixed) = &mixed {
         mixed.evidence.recheck()?;
     }
+    let warnings = match layout.activation_plan()? {
+        Some(crate::packages::conda_scripts::activation::ActivationPlans::Packages(plans)) => plans.into_iter()
+            .filter(|(_, plan)| plan.ignored_shells)
+            .map(|(package, _)| format!("包 {package} 的 fish/csh 版本脚本不会执行"))
+            .collect(),
+        _ => Vec::new(),
+    };
     let language_key = language.key();
     let layout_key = layout.key();
     drop(layout);
@@ -796,7 +760,7 @@ pub(crate) async fn install(
     } else {
         crate::programs::shared::commit::commit_package_selection(prepared)?;
     }
-    Ok(())
+    Ok(CondaInstallResult { warnings })
 }
 
 #[cfg(test)]
@@ -902,20 +866,13 @@ mod tests {
             ("runtime".into(), &runtime),
             ("transitive".into(), &transitive),
         ]);
-        let mut order = Vec::new();
-        visit(
-            "runtime",
-            &records,
-            &mut BTreeSet::new(),
-            &mut BTreeSet::new(),
-            &mut order,
-        )
-        .unwrap();
-        assert_eq!(order, ["transitive", "runtime"]);
+        let mut reached = BTreeSet::new();
+        visit("runtime", &records, &mut reached).unwrap();
+        assert_eq!(reached, BTreeSet::from(["runtime".into(), "transitive".into()]));
     }
 
     #[test]
-    fn original_owa_cycle_error_names_both_packages() {
+    fn original_owa_cycle_reaches_both_packages() {
         // Exact records from conda-forge/noarch repodata retained on 2026-10-29.
         // Only graph traversal is exercised; external dependencies are already done.
         let originals = [
@@ -935,35 +892,20 @@ mod tests {
         for start in ["owa-core", "owa-msgs", "consumer"] {
             let mut done = originals.iter().flat_map(|record| dependencies(record).unwrap())
                 .filter(|name| !by_name.contains_key(name)).collect();
-            let error = visit(start, &by_name, &mut BTreeSet::new(), &mut done, &mut Vec::new()).unwrap_err().to_string();
-            assert!(error.contains("cycle revisits owa-") && error.contains("owa-core") && error.contains("owa-msgs"), "{error}");
-            assert!(error.contains("active packages"), "the active set must not be described as an exact cycle: {error}");
-            if start == "consumer" { assert!(error.contains("consumer")); }
+            visit(start, &by_name, &mut done).unwrap();
+            assert!(done.contains("owa-core") && done.contains("owa-msgs"));
+            if start == "consumer" { assert!(done.contains("consumer")); }
         }
     }
 
     #[test]
-    fn runtime_dependencies_are_ordered_and_cycles_are_rejected() {
+    fn runtime_closure_stops_at_python_and_handles_cycles() {
         let a = record("a", &["b >=1", "python >=3", "__osx >=11"]);
-        let b = record("b", &[]);
+        let b = record("b", &["a >=1"]);
         let records = BTreeMap::from([("a".into(), &a), ("b".into(), &b)]);
-        let mut visiting = BTreeSet::new();
-        let mut done = BTreeSet::new();
-        let mut order = Vec::new();
-        visit("a", &records, &mut visiting, &mut done, &mut order).unwrap();
-        assert_eq!(order, ["b", "a"]);
-        let cyclic = record("b", &["a >=1"]);
-        let records = BTreeMap::from([("a".into(), &a), ("b".into(), &cyclic)]);
-        assert!(
-            visit(
-                "a",
-                &records,
-                &mut BTreeSet::new(),
-                &mut BTreeSet::new(),
-                &mut Vec::new()
-            )
-            .is_err()
-        );
+        let mut reached = BTreeSet::new();
+        visit("a", &records, &mut reached).unwrap();
+        assert_eq!(reached, BTreeSet::from(["a".into(), "b".into()]));
     }
 }
 

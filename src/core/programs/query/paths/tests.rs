@@ -177,18 +177,13 @@ async fn f1_observed_runtime_pin_selects_only_the_committed_artifact() {
     let project = workspace.project("pinned");
     declare(&project, "3.15.0");
     let platform = crate::backend::platform_target::PlatformTarget::from_current().to_key();
-    let lock = |digest: pakro_store::Digest| {
+    let lock = |url: &str| {
         format!(
-            "lockfile_version=3\n[[tools.python]]\nversion='3.15.0'\nbackend='core:python'\nspecifiers=['3.15.0']\n[tools.python.platforms.{platform}]\nurl='{}'\nchecksum='{}'\n",
-            first.plan().source().url().as_str().replace('+', "%2B"),
-            digest.to_string().replacen('-', ":", 1)
+            "lockfile_version=3\n[[tools.python]]\nversion='3.15.0'\nbackend='core:python'\nspecifiers=['3.15.0']\n[tools.python.platforms.{platform}]\nurl='{url}'\n"
         )
     };
-    std::fs::write(
-        project.join("pakro.lock"),
-        lock(first.plan().source().digest()),
-    )
-    .unwrap();
+    let first_encoded = first.plan().url().as_str().replace('+', "%2B");
+    std::fs::write(project.join("pakro.lock"), lock(&first_encoded)).unwrap();
     let observed = observe_project(&project, read_policy(&project)).unwrap();
     let query = open_query_context(&context, &observed).unwrap();
     match select_existing(&query).unwrap() {
@@ -204,11 +199,8 @@ async fn f1_observed_runtime_pin_selects_only_the_committed_artifact() {
     );
     drop(query);
     drop(observed);
-    std::fs::write(
-        project.join("pakro.lock"),
-        lock(pakro_store::Digest::Sha256([99; 32])),
-    )
-    .unwrap();
+    let missing_url = first.plan().url().as_str().replace("20261013", "20261015");
+    std::fs::write(project.join("pakro.lock"), lock(&missing_url)).unwrap();
     let observed = observe_project(&project, read_policy(&project)).unwrap();
     let query = open_query_context(&context, &observed).unwrap();
     assert!(matches!(
@@ -224,7 +216,7 @@ async fn f1_observed_runtime_pin_selects_only_the_committed_artifact() {
         "[alias.py]\nbackend='asdf:other'\n[tool_alias.py]\nbackend='core:python'\n[tools]\npy='3.15.0'\n",
     )
     .unwrap();
-    let alias_lock = lock(first.plan().source().digest()).replace("tools.python", "tools.py");
+    let alias_lock = lock(&first_encoded).replace("tools.python", "tools.py");
     std::fs::write(project.join("pakro.lock"), &alias_lock).unwrap();
     let observed = observe_project(&project, read_policy(&project)).unwrap();
     let query = open_query_context(&context, &observed).unwrap();
@@ -233,7 +225,8 @@ async fn f1_observed_runtime_pin_selects_only_the_committed_artifact() {
     );
     drop(query);
     drop(observed);
-    let conflicting = lock(second.plan().source().digest()).replacen("lockfile_version=3\n", "", 1);
+    let conflicting =
+        lock(second.plan().url().as_str()).replacen("lockfile_version=3\n", "", 1);
     std::fs::write(
         project.join("pakro.lock"),
         format!("{alias_lock}\n{conflicting}"),

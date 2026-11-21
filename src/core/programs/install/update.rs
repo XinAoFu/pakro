@@ -155,7 +155,7 @@ fn native_runtimes(
                     context.checkpoint()?;
                     ensure!(
                         pin.url.is_some()
-                            && pin.checksum.is_some()
+                            && (pin.source_python.is_none() || pin.checksum.is_some())
                             && (pin.install.is_none() || pin.source_python.is_some())
                             && pin.conda_deps.is_none()
                             && pin.additional_artifacts.is_empty(),

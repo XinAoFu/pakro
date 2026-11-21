@@ -24,7 +24,67 @@ use std::path::{Component, Path};
 pub(crate) struct VerifiedLanguage {
     owner: LanguageBuildOwner,
     manifest: LanguageManifest,
-    dependencies: Vec<crate::libraries::package::lease::PackageLease>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreparedLanguageRecord {
+    pub(super) store: DiskIdentity,
+    pub(super) build: DiskIdentity,
+    pub(super) manifest: LanguageManifest,
+}
+impl PreparedLanguageRecord {
+    pub(crate) fn key(&self) -> [u8; 32] { self.manifest.key }
+    pub(crate) fn dependencies(&self) -> &[[u8; 32]] { &self.manifest.runtime_dependencies }
+    pub(crate) fn acquire_ready(&self, context: &crate::programs::OperationContext) -> Result<Option<LanguageLease>> {
+        let writer = pakro_store::control::StoreWriter::open_existing(
+            &context.requested_data_root().join("languages"), super::repository::uid(),
+            pakro_store::control::RootLimits::default(), context.policy().deadline,
+        )?;
+        ensure!(FileIdentity::of(writer.root_handle())? == self.store.file_identity()
+            && FileIdentity::of(writer.build_handle())? == self.build.file_identity(),
+            "PendingRecovery: original language store changed");
+        let spec = LanguageRepository::spec_from_manifest(&self.manifest)?;
+        let Some(snapshot) = writer.control(ControlLimits::default())?
+            .read(ControlNamespace::Catalog, &manifest_name(&spec))? else { return Ok(None); };
+        ensure!(snapshot.bytes() == serde_json::to_vec(&self.manifest)?,
+            "PendingRecovery: Ready language differs from original prepared member");
+        Ok(Some(LanguageRepository::open_readonly(context)?.acquire_existing(&spec)?
+            .context("PendingRecovery: prepared Ready language disappeared")?))
+    }
+    pub(crate) fn validate(&self) -> Result<()> {
+        self.store.validate()?;
+        self.build.validate()?;
+        let spec = LanguageRepository::spec_from_manifest(&self.manifest)?;
+        ensure!(self.manifest.conda.is_some(), "prepared language must be Conda Python");
+        validate_manifest(&spec, &self.manifest)?;
+        Ok(())
+    }
+}
+impl VerifiedLanguage {
+    pub(crate) fn preparation_record(&self) -> Result<PreparedLanguageRecord> {
+        self.owner.checkpoint()?;
+        ensure!(self.owner.capture_inventory()? == self.manifest.inventory,
+            "prepared language content changed");
+        Ok(PreparedLanguageRecord {
+            store: DiskIdentity::from_file_identity(FileIdentity::of(self.owner.writer.root_handle())?),
+            build: DiskIdentity::from_file_identity(FileIdentity::of(self.owner.writer.build_handle())?),
+            manifest: self.manifest.clone(),
+        })
+    }
+    pub(crate) fn retain_for_preparation(&self, retain: bool) {
+        self.owner.retain_allocation.set(retain);
+    }
+    pub(crate) fn reopen_prepared(
+        context: &crate::programs::OperationContext,
+        record: &PreparedLanguageRecord,
+    ) -> Result<Self> {
+        let owner = LanguageBuildOwner::reopen_prepared(context, record)?;
+        ensure!(owner.capture_inventory()? == record.manifest.inventory,
+            "PendingRecovery: original language inventory changed");
+        Ok(Self { owner, manifest: record.manifest.clone() })
+    }
+
 }
 
 pub(crate) async fn verify_language(
@@ -70,12 +130,12 @@ pub(crate) async fn verify_language(
         "runtime changed while its process was being verified"
     );
     let manifest = LanguageManifest {
-        schema: 1,
+        schema: 4,
         key: owner.spec.key().fingerprint(),
         target: owner.spec.key().target(),
-        artifact: owner.spec.plan().source().digest().to_string(),
-        filename: owner.spec.plan().source().filename().to_owned(),
-        source: owner.spec.plan().source().url().to_string(),
+        artifact: None,
+        filename: owner.spec.plan().filename().to_owned(),
+        source: owner.spec.plan().url().to_string(),
         patch_sysconfig: owner.spec.patch_sysconfig(),
         source_build: None,
         source_layout: None,
@@ -91,7 +151,7 @@ pub(crate) async fn verify_language(
     validate_manifest(&owner.spec, &manifest)?;
     validate_manifest_location(&manifest, owner.final_path())?;
     owner.checkpoint()?;
-    Ok(VerifiedLanguage { owner, manifest, dependencies: Vec::new() })
+    Ok(VerifiedLanguage { owner, manifest })
 }
 
 pub(crate) fn verify_source_python(owner: LanguageBuildOwner,
@@ -104,32 +164,30 @@ pub(crate) fn verify_source_python(owner: LanguageBuildOwner,
         "source CPython requires an ordinary release/GIL runtime");
     let relative = descriptor.executable.strip_prefix(owner.final_path())
         .context("source CPython entrypoint is outside its owned payload")?.to_owned();
+    let artifact = owner
+        .spec
+        .plan()
+        .source_digest()
+        .context("source CPython artifact digest is missing")?
+        .to_string();
     let manifest = LanguageManifest { schema: 2, key: owner.spec.key().fingerprint(), target: owner.spec.key().target(),
-        artifact: owner.spec.plan().source().digest().to_string(), filename: owner.spec.plan().source().filename().into(),
-        source: owner.spec.plan().source().url().to_string(), patch_sysconfig: false, source_build: Some(record), source_layout: Some(layout), conda: None, runtime_dependencies: Vec::new(),
+        artifact: Some(artifact), filename: owner.spec.plan().filename().into(),
+        source: owner.spec.plan().url().to_string(), patch_sysconfig: false, source_build: Some(record), source_layout: Some(layout), conda: None, runtime_dependencies: Vec::new(),
         lock: DiskIdentity::from_file_identity(owner.lock.identity()),
         allocation: DiskIdentity::from_file_identity(FileIdentity::of(&owner.allocation)?),
         payload: DiskIdentity::from_file_identity(FileIdentity::of(&owner.root)?), entrypoint: relative, inventory, descriptor };
     validate_manifest(&owner.spec, &manifest)?;
     validate_manifest_location(&manifest, owner.final_path())?;
-    Ok(VerifiedLanguage { owner, manifest, dependencies: Vec::new() })
+    Ok(VerifiedLanguage { owner, manifest })
 }
 
 pub(crate) async fn verify_conda_language(
     owner: LanguageBuildOwner,
     artifact: &crate::artifact_snapshot::VerifiedArtifact,
-    dependencies: Vec<crate::libraries::package::lease::PackageLease>,
+    keys: Vec<[u8; 32]>,
 ) -> Result<VerifiedLanguage> {
     owner.check_artifact(artifact)?;
     let record = owner.spec.plan().conda_record().context("Conda language package record is missing")?.clone();
-    let mut keys = Vec::with_capacity(dependencies.len());
-    for dependency in &dependencies {
-        dependency.ensure_library_context(&owner.context)?;
-        dependency.check_binding()?;
-        keys.push(dependency.manifest().key());
-    }
-    keys.sort_unstable();
-    keys.dedup();
     let inventory = owner.capture_inventory()?;
     let version = record.package_record.version.to_string();
     let mut parts = version.split('.');
@@ -146,11 +204,16 @@ pub(crate) async fn verify_conda_language(
     };
     owner.spec.plan().validate_observed(&descriptor)?;
     ensure!(owner.capture_inventory()? == inventory, "Conda runtime changed during verification");
-    for dependency in &dependencies { dependency.check_binding()?; }
+    let artifact_digest = owner
+        .spec
+        .plan()
+        .source_digest()
+        .context("Conda Python artifact digest is missing")?
+        .to_string();
     let manifest = LanguageManifest {
         schema: 3, key: owner.spec.key().fingerprint(), target: owner.spec.key().target(),
-        artifact: owner.spec.plan().source().digest().to_string(), filename: owner.spec.plan().source().filename().into(),
-        source: owner.spec.plan().source().url().to_string(), patch_sysconfig: false,
+        artifact: Some(artifact_digest), filename: owner.spec.plan().filename().into(),
+        source: owner.spec.plan().url().to_string(), patch_sysconfig: false,
         source_build: None, source_layout: None, conda: Some(record), runtime_dependencies: keys,
         lock: DiskIdentity::from_file_identity(owner.lock.identity()),
         allocation: DiskIdentity::from_file_identity(FileIdentity::of(&owner.allocation)?),
@@ -159,7 +222,7 @@ pub(crate) async fn verify_conda_language(
     };
     validate_manifest(&owner.spec, &manifest)?;
     validate_manifest_location(&manifest, owner.final_path())?;
-    Ok(VerifiedLanguage { owner, manifest, dependencies })
+    Ok(VerifiedLanguage { owner, manifest })
 }
 
 pub(in crate::libraries) fn validate_manifest(
@@ -178,16 +241,17 @@ pub(in crate::libraries) fn validate_manifest(
     match (spec.plan().source_build(), manifest.source_build.as_ref()) {
         (None, None) if spec.plan().conda_record().is_some() => ensure!(manifest.schema == 3 && manifest.source_layout.is_none()
             && manifest.conda.as_ref() == spec.plan().conda_record(), "Conda language manifest differs from its fixed package record"),
-        (None, None) => ensure!(manifest.schema == 1 && manifest.source_layout.is_none() && manifest.conda.is_none() && manifest.runtime_dependencies.is_empty(), "unsupported prebuilt language manifest schema"),
+        (None, None) => ensure!(manifest.schema == 4 && manifest.artifact.is_none() && manifest.source_layout.is_none() && manifest.conda.is_none() && manifest.runtime_dependencies.is_empty(), "unsupported prebuilt language manifest schema"),
         (Some(input), Some(record)) => ensure!(manifest.schema == 2 && manifest.source_layout.as_ref().is_some_and(|layout| layout.schema == 1)
             && manifest.conda.is_none() && manifest.runtime_dependencies.is_empty()
             && &input.record(record.output_sha256, record.runtime_target)? == record,
             "source language manifest differs from its complete build result"),
         _ => eyre::bail!("language manifest source kind differs from its specification"),
     }
+    let expected_artifact = spec.plan().source_digest().map(|digest| digest.to_string());
     ensure!(
-        manifest.artifact == spec.plan().source().digest().to_string()
-            && manifest.filename == spec.plan().source().filename()
+        manifest.artifact == expected_artifact
+            && manifest.filename == spec.plan().filename()
             && manifest.patch_sysconfig == spec.patch_sysconfig(),
         "language manifest source or recipe differs from the request"
     );
@@ -290,27 +354,34 @@ fn sync_payload(owner: &LanguageBuildOwner, inventory: &TreeInventory) -> Result
 }
 
 pub(crate) fn publish_language(verified: VerifiedLanguage) -> Result<LanguageLease> {
-    publish_language_inner(verified, || Ok(()))
+    let owner = publish_language_owned(verified, || Ok(()))?;
+    let spec = owner.spec.clone();
+    let repository = LanguageRepository::open_readonly(&owner.context)?;
+    drop(owner);
+    repository.acquire_existing(&spec)?.context("published language disappeared before acquiring its use lease")
 }
 #[cfg(test)]
 pub(super) fn publish_language_with_after_cas(
     verified: VerifiedLanguage,
     after_cas: impl FnOnce() -> Result<()>,
 ) -> Result<LanguageLease> {
-    publish_language_inner(verified, after_cas)
+    let owner = publish_language_owned(verified, after_cas)?;
+    let spec = owner.spec.clone();
+    let repository = LanguageRepository::open_readonly(&owner.context)?;
+    drop(owner);
+    repository.acquire_existing(&spec)?.context("published language disappeared before acquiring its use lease")
 }
-fn publish_language_inner(
+pub(crate) fn publish_language_owned(
     verified: VerifiedLanguage,
     after_cas: impl FnOnce() -> Result<()>,
-) -> Result<LanguageLease> {
-    let VerifiedLanguage { owner, manifest, dependencies } = verified;
+) -> Result<LanguageBuildOwner> {
+    let VerifiedLanguage { owner, manifest } = verified;
     owner.checkpoint()?;
     ensure!(
         owner.capture_inventory()? == manifest.inventory,
         "verified runtime inventory changed before publication"
     );
     sync_payload(&owner, &manifest.inventory)?;
-    for dependency in &dependencies { dependency.check_binding()?; }
     let mut control = owner.writer.control(ControlLimits::default())?;
     ensure!(
         control
@@ -353,11 +424,6 @@ fn publish_language_inner(
     )?;
     after_cas()?;
     owner.checkpoint()?;
-    let spec = owner.spec.clone();
-    let repository = LanguageRepository::open_readonly(&owner.context)?;
     drop(control);
-    drop(owner);
-    repository
-        .acquire_existing(&spec)?
-        .context("published language disappeared before acquiring its use lease")
+    Ok(owner)
 }

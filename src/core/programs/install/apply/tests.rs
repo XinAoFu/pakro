@@ -91,16 +91,18 @@ struct AcquireCounter {
 }
 
 impl AcquireCounter {
-    fn acquire(&self, context: &crate::programs::OperationContext) -> Result<VerifiedArtifact> {
+    fn acquire(
+        &self,
+        context: &crate::programs::OperationContext,
+    ) -> Result<crate::plugins::core::python::native::artifact::NativeArchive> {
         *self.calls.borrow_mut() += 1;
         if self.fail {
             eyre::bail!("simulated acquisition failure");
         }
         let spec = install_spec(&self.bytes);
-        spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             self.bytes.as_slice(),
-            spec.plan().source().filename(),
-            spec.plan().source().digest(),
+            spec.plan().filename(),
             1024 * 1024,
             context.requested_cache_root(),
         )

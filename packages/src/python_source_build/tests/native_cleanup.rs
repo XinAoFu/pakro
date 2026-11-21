@@ -30,7 +30,7 @@ fn config(workspace: &Path, writable: &Path, program: &Path) -> NativeBuildConfi
     for path in ["/lib", "/lib64", "/usr/lib", "/System/Library", "/dev/null", "/dev/urandom"] {
         if Path::new(path).exists() { reads.push(path.into()); }
     }
-    NativeBuildConfig {
+    NativeBuildConfig { unpublished_output: None,
         bootstrap: std::env::var_os("PAKRO_TEST_BINARY").expect("newly built main required").into(),
         fixed_programs: vec![program.to_owned()],
         sandbox: SandboxConfig { allow_read: reads, allow_write: vec![writable.to_owned()], ..Default::default() },

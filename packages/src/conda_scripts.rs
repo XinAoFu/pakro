@@ -1,15 +1,10 @@
-//! Supervised private staging for a single Conda shell script.
+//! Supervised Conda scripts in their owned, unpublished final layout.
 //!
-//! Installation imports the verified result through its controlled layout owner
-//! before publishing the layout and committing a project selection.
+//! The watcher owns failure cleanup until complete output has been admitted.
 
 use crate::packages::python_environment::prefix::{
     UnpublishedPrefix,
-    verify::{
-        InventoryRoot, PrefixExpectedDirectory, PrefixExpectedFile, PrefixExpectedSymlink,
-        PrefixInventoryLimits, TreeInventory, TreeInventoryKind, observe_tree_inventory,
-        verify_layout_inventory,
-    },
+    verify::{PrefixInventoryLimits, TreeInventory, TreeInventoryKind, observe_tree_inventory},
 };
 use crate::programs::OperationContext;
 pub(crate) mod activation;
@@ -23,8 +18,8 @@ use pakro_util::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{self, File},
-    io::{Read, Write},
+    fs,
+    io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Output,
@@ -61,240 +56,26 @@ impl Drop for Workspace {
     }
 }
 
-pub(crate) struct CondaStagedScript {
+pub(crate) struct CondaScriptResult {
     workspace: Workspace,
     output: Output,
     programs: Vec<NativeProgramIdentity>,
     activation: Option<activation::ActivationPlan>,
+    pub(crate) inventory: TreeInventory,
 }
-impl CondaStagedScript {
-    pub(crate) fn prefix(&self) -> PathBuf {
-        self.workspace.path.join("work/prefix")
-    }
-    pub(crate) fn output(&self) -> &Output {
-        &self.output
-    }
-    pub(crate) fn programs(&self) -> &[NativeProgramIdentity] {
-        &self.programs
-    }
-    pub(crate) fn activation(&self) -> Option<&activation::ActivationPlan> {
-        self.activation.as_ref()
-    }
-
-    /// Import the complete staged result into an empty controlled layout.
-    /// Staging paths embedded in output bytes require relocation support and
-    /// are rejected until that transformation can be verified.
-    pub(crate) fn import_layout(
-        &self,
-        context: &OperationContext,
-        destination: &mut UnpublishedPrefix,
-    ) -> Result<TreeInventory> {
-        use nix::{
-            fcntl::{OFlag, openat},
-            sys::stat::Mode,
-        };
-        use sha2::{Digest as _, Sha256};
-
-        context.checkpoint()?;
-        let root = StagedRoot::open(self.prefix())?;
-        let inventory = observe_tree_inventory(&root, PrefixInventoryLimits::default())?;
-        let index: BTreeMap<_, _> = inventory
-            .entries()
-            .iter()
-            .map(|entry| (entry.relative.as_path(), entry))
-            .collect();
-        let mut files = Vec::new();
-        let mut directories = Vec::new();
-        let mut links = Vec::new();
-        let staging = self.workspace.path.as_os_str().as_encoded_bytes();
-        for entry in inventory.entries() {
-            context.checkpoint()?;
-            match &entry.kind {
-                TreeInventoryKind::Directory => {
-                    destination.create_dir_all(&entry.relative)?;
-                    directories.push(PrefixExpectedDirectory {
-                        relative: entry.relative.clone(),
-                        mode: 0o755,
-                    });
-                }
-                TreeInventoryKind::Symlink { target } => {
-                    destination.create_layout_symlink(&entry.relative, target)?;
-                    links.push(PrefixExpectedSymlink {
-                        relative: entry.relative.clone(),
-                        target: target.clone(),
-                    });
-                }
-                TreeInventoryKind::File { size, sha256 } => {
-                    let mut parent = root.file.try_clone()?;
-                    let mut relative = PathBuf::new();
-                    for component in entry
-                        .relative
-                        .parent()
-                        .unwrap_or(Path::new(""))
-                        .components()
-                    {
-                        relative.push(component.as_os_str());
-                        let expected = index
-                            .get(relative.as_path())
-                            .context("staged parent is absent")?;
-                        ensure!(
-                            matches!(expected.kind, TreeInventoryKind::Directory),
-                            "staged parent is not a directory"
-                        );
-                        parent =
-                            pakro_store::control::open_directory(&parent, component.as_os_str())?;
-                        let meta = parent.metadata()?;
-                        ensure!(
-                            [meta.dev(), meta.ino()] == expected.identity,
-                            "staged directory identity changed"
-                        );
-                    }
-                    let name = entry
-                        .relative
-                        .file_name()
-                        .context("staged file has no name")?;
-                    let mut input = File::from(openat(
-                        &parent,
-                        name,
-                        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
-                        Mode::empty(),
-                    )?);
-                    let metadata = input.metadata()?;
-                    ensure!(
-                        metadata.is_file()
-                            && [metadata.dev(), metadata.ino()] == entry.identity
-                            && metadata.nlink() == 1
-                            && metadata.len() == *size
-                            && metadata.mode() & 0o7777 == entry.mode,
-                        "staged file changed before import"
-                    );
-                    ensure!(
-                        entry.mode & !0o777 == 0
-                            && entry.mode & 0o022 == 0
-                            && entry.mode & 0o400 != 0,
-                        "staged file has unsupported mode"
-                    );
-                    let mut output =
-                        destination.create_file_exclusive(&entry.relative, entry.mode)?;
-                    let mut hash = Sha256::new();
-                    let mut copied = 0u64;
-                    let mut tail = Vec::new();
-                    let mut buffer = [0u8; 65536];
-                    loop {
-                        context.checkpoint()?;
-                        let count = input.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        copied = copied
-                            .checked_add(count as u64)
-                            .context("staged file size overflow")?;
-                        ensure!(copied <= *size, "staged file grew during import");
-                        tail.extend_from_slice(&buffer[..count]);
-                        ensure!(
-                            !tail.windows(staging.len()).any(|window| window == staging),
-                            "staged file contains its temporary prefix and needs relocation"
-                        );
-                        let retain = staging.len().saturating_sub(1).min(tail.len());
-                        tail.drain(..tail.len() - retain);
-                        hash.update(&buffer[..count]);
-                        output.write_all(&buffer[..count])?;
-                    }
-                    ensure!(
-                        copied == *size && <[u8; 32]>::from(hash.finalize()) == *sha256,
-                        "staged file differs from its observed inventory"
-                    );
-                    output.finish()?;
-                    files.push(PrefixExpectedFile {
-                        relative: entry.relative.clone(),
-                        sha256: *sha256,
-                        size: *size,
-                        mode: entry.mode,
-                    });
-                }
-            }
-        }
-        ensure!(
-            observe_tree_inventory(&root, PrefixInventoryLimits::default())? == inventory,
-            "staged tree changed during import"
-        );
-        Ok(verify_layout_inventory(
-            destination,
-            &files,
-            &directories,
-            &links,
-            PrefixInventoryLimits::default(),
-        )?
-        .into_tree_inventory())
-    }
+impl CondaScriptResult {
+    pub(crate) fn output(&self) -> &Output { &self.output }
+    pub(crate) fn programs(&self) -> &[NativeProgramIdentity] { &self.programs }
+    pub(crate) fn activation(&self) -> Option<&activation::ActivationPlan> { self.activation.as_ref() }
 }
 
-struct StagedRoot {
-    path: PathBuf,
-    file: File,
-    identity: [u64; 2],
-    uid: u32,
-}
-impl StagedRoot {
-    fn open(path: PathBuf) -> Result<Self> {
-        let file = File::open(&path)?;
-        let metadata = file.metadata()?;
-        let root = Self {
-            path,
-            file,
-            identity: [metadata.dev(), metadata.ino()],
-            uid: nix::unistd::geteuid().as_raw(),
-        };
-        root.check_binding()?;
-        Ok(root)
-    }
-}
-impl InventoryRoot for StagedRoot {
-    fn root_file(&self) -> &File {
-        &self.file
-    }
-    fn root_path(&self) -> &Path {
-        &self.path
-    }
-    fn allocation_id(&self) -> &str {
-        "conda-staging"
-    }
-    fn expected_uid(&self) -> u32 {
-        self.uid
-    }
-    fn check_binding(&self) -> Result<()> {
-        let metadata = fs::symlink_metadata(&self.path)?;
-        let opened = self.file.metadata()?;
-        ensure!(
-            metadata.is_dir()
-                && !metadata.file_type().is_symlink()
-                && metadata.uid() == self.uid
-                && metadata.mode() & 0o7777 == 0o700
-                && [metadata.dev(), metadata.ino()] == self.identity
-                && [opened.dev(), opened.ino()] == self.identity,
-            "Conda staging root changed"
-        );
-        Ok(())
-    }
-}
-
-/// The caller populates only the private staging prefix before the script is
-/// started. The returned tree remains private and is not an installation.
-pub(crate) async fn run_staged(
-    context: &OperationContext,
-    script: &[u8],
-    prepare_prefix: impl FnOnce(&Path) -> Result<()>,
-) -> Result<CondaStagedScript> {
-    run(context, Script::Inline(script), prepare_prefix).await
-}
-
-/// Read the post-link script from its original location in the staged prefix.
 pub(crate) async fn run_post_link(
     context: &OperationContext,
     record: &rattler_conda_types::RepoDataRecord,
-    prepare_prefix: impl FnOnce(&Path) -> Result<()>,
-) -> Result<CondaStagedScript> {
-    run(context, Script::PostLink(record), prepare_prefix).await.wrap_err_with(|| {
+    prefix: &mut UnpublishedPrefix,
+    runtime: Option<(&Path, &Path)>,
+) -> Result<CondaScriptResult> {
+    run(context, Script::PostLink(record), prefix, runtime).await.wrap_err_with(|| {
         let name = record.package_record.name.as_normalized();
         format!("Conda package {name}, script bin/.{name}-post-link.sh")
     })
@@ -303,32 +84,31 @@ pub(crate) async fn run_post_link(
 pub(crate) async fn run_activation(
     context: &OperationContext,
     package: &str,
-    activate: &Path,
-    deactivate: &Path,
-    prepare_prefix: impl FnOnce(&Path) -> Result<()>,
-) -> Result<CondaStagedScript> {
-    run(
-        context,
-        Script::Activation(activate, deactivate),
-        prepare_prefix,
-    )
-    .await.wrap_err_with(|| format!(
-        "Conda package {package}, scripts {} and {}", activate.display(), deactivate.display()
-    ))
+    activate: &[&Path],
+    deactivate: &[&Path],
+    prefix: &mut UnpublishedPrefix,
+    runtime: Option<(&Path, &Path)>,
+) -> Result<CondaScriptResult> {
+    run(context, Script::Activation(activate, deactivate), prefix, runtime)
+        .await.wrap_err_with(|| format!(
+            "Conda package {package}, scripts {}", activate.iter().chain(deactivate)
+                .map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+        ))
 }
 
 #[derive(Clone, Copy)]
 enum Script<'a> {
     Inline(&'a [u8]),
     PostLink(&'a rattler_conda_types::RepoDataRecord),
-    Activation(&'a Path, &'a Path),
+    Activation(&'a [&'a Path], &'a [&'a Path]),
 }
 
 async fn run(
     context: &OperationContext,
     script: Script<'_>,
-    prepare_prefix: impl FnOnce(&Path) -> Result<()>,
-) -> Result<CondaStagedScript> {
+    owner: &mut UnpublishedPrefix,
+    runtime: Option<(&Path, &Path)>,
+) -> Result<CondaScriptResult> {
     context.checkpoint()?;
     ensure!(
         native_exec::SUPPORTED,
@@ -347,21 +127,18 @@ async fn run(
         .keep()
         .canonicalize()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
-    let workspace = Workspace {
-        path,
-        ownership: NativeWorkspaceOwnership::default(),
-    };
+    let workspace = Workspace { path, ownership: owner.script_owner() };
     let work = workspace.path.join("work");
-    let prefix = work.join("prefix");
+    let prefix = owner.final_path().to_owned();
     let home = work.join("home");
     let temp = work.join("tmp");
-    for directory in [&work, &prefix, &home, &temp] {
+    for directory in [&work, &home, &temp] {
         fs::create_dir(directory)?;
     }
-    fs::set_permissions(&prefix, fs::Permissions::from_mode(0o700))?;
-    prepare_prefix(&prefix)?;
+    let prepared_inventory = observe_tree_inventory(owner, PrefixInventoryLimits::default())?;
+    let mut shell = PathBuf::from("/bin/sh");
     context.checkpoint()?;
-    let mut activation_shape = None;
+    let mut activation_inventory = None;
     let script_path = match script {
         Script::Inline(bytes) => {
             let path = work.join("script.sh");
@@ -381,7 +158,7 @@ async fn run(
             let metadata = fs::symlink_metadata(&path)?;
             ensure!(
                 metadata.is_file() && metadata.len() > 0 && metadata.len() <= SCRIPT_LIMIT as u64,
-                "Conda post-link script is not a bounded regular staged file"
+                "Conda post-link script is not a bounded regular file"
             );
             let bytes = fs::read(&path)?;
             if bytes.starts_with(b"#!") {
@@ -390,21 +167,16 @@ async fn run(
                     .next()
                     .unwrap_or_default();
                 let interpreter = std::str::from_utf8(&line[2..])?.trim();
-                ensure!(
-                    matches!(interpreter, "/bin/sh" | "/usr/bin/env sh"),
-                    "Conda post-link interpreter is not supported yet"
-                );
+                shell = match interpreter {
+                    "/bin/sh" | "/usr/bin/env sh" => "/bin/sh".into(),
+                    "/bin/bash" | "/usr/bin/env bash" => "/bin/bash".into(),
+                    _ => eyre::bail!("Conda post-link interpreter {interpreter} is not supported"),
+                };
             }
             path
         }
         Script::Activation(activate, deactivate) => {
-            for relative in [activate, deactivate] {
-                ensure!(
-                    relative
-                        .components()
-                        .all(|part| matches!(part, std::path::Component::Normal(_))),
-                    "unsafe Conda activation script path"
-                );
+            for relative in activate.iter().chain(deactivate) {
                 let path = prefix.join(relative);
                 let metadata = fs::symlink_metadata(&path)?;
                 ensure!(
@@ -414,14 +186,8 @@ async fn run(
                     "Conda activation script is not a bounded regular file"
                 );
             }
-            let shape = activation::script_shape(&fs::read(prefix.join(activate))?)
-                .wrap_err_with(|| format!("unsupported activation script {}", activate.display()))?;
-            activation::script_shape(&fs::read(prefix.join(deactivate))?)
-                .wrap_err_with(|| format!("unsupported deactivation script {}", deactivate.display()))?;
-            let root = StagedRoot::open(prefix.clone())?;
-            let inventory = observe_tree_inventory(&root, PrefixInventoryLimits::default())?;
-            activation_shape = Some((shape, inventory));
-            prefix.join(activate)
+            activation_inventory = Some(prepared_inventory.clone());
+            work.join("activation.sh")
         }
     };
     let tools = workspace.path.join("tools");
@@ -432,10 +198,18 @@ async fn run(
     fs::write(&gate, native_exec::GATE_LIBRARY_BYTES)?;
     fs::set_permissions(&gate, fs::Permissions::from_mode(0o444))?;
     let shell_inputs = pakro_util::native_build::native_shell_inputs()?;
-    let shell = Path::new("/bin/sh").canonicalize()?;
+    let shell = shell.canonicalize()?;
     let mut programs: BTreeSet<PathBuf> = shell_inputs.programs.into_iter().collect();
     let mut reads = shell_inputs.read_inputs;
-    reads.push(workspace.path.clone());
+    reads.extend([workspace.path.clone(), prefix.clone(), shell.clone()]);
+    programs.insert(shell.clone());
+    programs.extend(prepared_inventory.entries().iter().filter(|entry| {
+        matches!(entry.kind, TreeInventoryKind::File { .. }) && entry.mode & 0o111 != 0
+    }).map(|entry| prefix.join(&entry.relative)));
+    if let Some((python, root)) = runtime {
+        programs.insert(python.to_owned());
+        reads.push(root.to_owned());
+    }
     for name in TOOLS {
         let found = ["/usr/bin", "/bin"]
             .into_iter()
@@ -488,10 +262,11 @@ async fn run(
         fixed_programs: programs.into_iter().collect(),
         sandbox: SandboxConfig {
             allow_read: reads,
-            allow_write: vec![work.clone()],
+            allow_write: vec![work.clone(), prefix.clone()],
             ..Default::default()
         },
         workspace: workspace.path.clone(),
+        unpublished_output: Some(prefix.clone()),
         exec_pool: workspace.path.join("exec-pool"),
         generated_roots: vec![work.clone()],
         requests: workspace.path.join("requests"),
@@ -505,7 +280,7 @@ async fn run(
             .to_owned())
     };
     let mut env = BTreeMap::from([
-        ("PATH".into(), as_text(&bin)?),
+        ("PATH".into(), format!("{}:{}", as_text(&bin)?, as_text(&prefix.join("bin"))?)),
         ("HOME".into(), as_text(&home)?),
         ("TMPDIR".into(), as_text(&temp)?),
         ("TMP".into(), as_text(&temp)?),
@@ -538,96 +313,66 @@ async fn run(
             record.package_record.build_number.to_string(),
         );
     }
-    if let Some(((copies, _), _)) = &activation_shape {
+    let arguments = if let Script::Activation(active, inactive) = script {
         env.insert("CONDA_PREFIX".into(), as_text(&prefix)?);
-        for source in copies.values() {
-            env.insert(
-                source.clone(),
-                format!("pakro-conda-activation-probe-{source}"),
-            );
+        let mut body = String::from("umask 022\nenv -0 > \"$1\" || exit\nshift\n");
+        let mut arguments = vec!["-c".into(), String::new(), "pakro-conda-activation".into(), as_text(&work.join("env-before"))?];
+        for path in active {
+            body.push_str(". \"$1\" || exit\nshift\n");
+            arguments.push(as_text(&prefix.join(path))?);
         }
-    }
-    let arguments = match script {
-        Script::Activation(_, deactivate) => vec!["-c".into(),
-            "umask 022; env -0 > \"$2\" || exit; . \"$1\" || exit; env -0 > \"$3\" || exit; . \"$4\" || exit; env -0 > \"$5\" || exit".into(),
-            as_text(&script_path)?, as_text(&script_path)?, as_text(&work.join("env-before"))?,
-            as_text(&work.join("env-after"))?, as_text(&prefix.join(deactivate))?, as_text(&work.join("env-deactivated"))?],
-        _ => vec!["-c".into(), "umask 022; exec \"$@\"".into(), "pakro-conda".into(),
-            as_text(&shell)?, as_text(&script_path)?],
+        body.push_str("env -0 > \"$1\" || exit\nshift\n");
+        arguments.push(as_text(&work.join("env-after"))?);
+        for path in inactive.iter().rev() {
+            body.push_str(". \"$1\" || exit\nshift\n");
+            arguments.push(as_text(&prefix.join(path))?);
+        }
+        arguments[1] = body;
+        arguments
+    } else {
+        vec!["-c".into(), "umask 022; exec \"$@\"".into(), "pakro-conda".into(), as_text(&shell)?, as_text(&script_path)?]
     };
     let mut session = NativeBuildSession::start_owned(config, workspace.ownership.clone()).await?;
     let programs = session.program_identities().to_vec();
     let deadline = context.policy().deadline.min(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
     );
-    let result = session
-        .run(
-            &shell,
-            &arguments,
-            &work,
-            &env,
-            deadline,
-            OUTPUT_LIMIT,
-            &context.cancellation_token(),
-        )
-        .await;
-    let output = match result {
-        Ok(output) => output,
+    let result: Result<_> = async {
+        let output = session.run(&shell, &arguments, &work, &env, deadline, OUTPUT_LIMIT,
+            &context.cancellation_token()).await?;
+        ensure!(output.status.success(), "Conda script failed: {}", String::from_utf8_lossy(&output.stderr));
+        let inventory = owner.record_script_output(!matches!(script, Script::Activation(..)))?;
+        let activation = if let Some(before_inventory) = activation_inventory {
+            ensure!(inventory == before_inventory, "Conda activation script changed its prepared layout");
+            let read_snapshot = |name: &str| -> Result<BTreeMap<String, String>> {
+                let path = work.join(name);
+                let metadata = fs::symlink_metadata(&path)?;
+                ensure!(metadata.is_file() && metadata.len() <= 1024 * 1024,
+                    "invalid Conda activation snapshot");
+                activation::parse_snapshot(&fs::read(path)?)
+            };
+            Some(activation::ActivationPlan::from_observations(
+                &read_snapshot("env-before")?, &read_snapshot("env-after")?, &prefix, &workspace.path,
+            )?)
+        } else { None };
+        Ok((output, activation, inventory))
+    }.await;
+    match result {
+        Ok((output, activation, inventory)) => {
+            session.close().await?;
+            Ok(CondaScriptResult { workspace, output, programs, activation, inventory })
+        }
         Err(error) => {
             let stopped = session.stop().await.is_ok();
-            return Err(error.wrap_err(format!(
-                "Conda script execution failed (fixed limit: 60 seconds). This installation was not committed; the previous lock and project registration are unchanged. Child processes confirmed stopped: {}. Review the script output, choose a compatible package version or dependency, then rerun the original command.",
-                if stopped { "yes" } else { "no; retain the private work directory for inspection" },
-            )));
+            let output_removed = matches!(fs::symlink_metadata(&prefix), Err(ref error) if error.kind() == std::io::ErrorKind::NotFound);
+            let workspace_removed = matches!(fs::symlink_metadata(&workspace.path), Err(ref error) if error.kind() == std::io::ErrorKind::NotFound);
+            Err(error.wrap_err(format!(
+                "Conda script execution failed (fixed limit: 60 seconds). This installation was not committed; the previous lock and project registration are unchanged. Child processes confirmed stopped: {}. Unpublished output removed: {}. Private workspace removed: {}. Review the script output, choose a compatible package version or dependency, then rerun the original command.",
+                if stopped { "yes" } else { "no; retain the owned directories for inspection" },
+                output_removed, workspace_removed,
+            )))
         }
-    };
-    session.close().await?;
-    ensure!(
-        output.status.success(),
-        "Conda staging script failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let activation = if let Some(((copies, unsets), inventory)) = activation_shape {
-        let root = StagedRoot::open(prefix.clone())?;
-        ensure!(
-            observe_tree_inventory(&root, PrefixInventoryLimits::default())? == inventory,
-            "Conda activation script changed its prepared layout"
-        );
-        let read_snapshot = |name: &str| -> Result<BTreeMap<String, String>> {
-            let path = work.join(name);
-            let metadata = fs::symlink_metadata(&path)?;
-            ensure!(
-                metadata.is_file() && metadata.len() <= 1024 * 1024,
-                "invalid Conda activation snapshot"
-            );
-            activation::parse_snapshot(&fs::read(path)?)
-        };
-        let before = read_snapshot("env-before")?;
-        let after = read_snapshot("env-after")?;
-        let _ = read_snapshot("env-deactivated")?;
-        for (destination, source) in &copies {
-            ensure!(
-                after.get(destination) == env.get(source),
-                "Conda conditional environment copy was not observed"
-            );
-        }
-        Some(activation::ActivationPlan::from_observations(
-            &before,
-            &after,
-            &unsets,
-            copies,
-            &prefix,
-            &workspace.path,
-        )?)
-    } else {
-        None
-    };
-    Ok(CondaStagedScript {
-        workspace,
-        output,
-        programs,
-        activation,
-    })
+    }
 }
 
 #[cfg(test)]

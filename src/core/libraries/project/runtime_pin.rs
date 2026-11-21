@@ -81,8 +81,8 @@ pub(crate) fn observed_runtime_pin(
                 "the project's Python source pin uses unsupported runtime options"
             );
             ensure!(
-                pin.url.is_some() && pin.checksum.is_some(),
-                "the project's Python runtime source pin needs both an exact URL and checksum"
+                pin.url.is_some() && (pin.source_python.is_none() || pin.checksum.is_some()),
+                "the project's Python runtime source pin needs an exact URL"
             );
             ensure!(
                 (pin.install.is_none() || pin.source_python.is_some())
@@ -179,8 +179,8 @@ pub(crate) fn observed_runtime_pin_for_update(
                 );
                 for (target, pin) in &entry.platforms {
                     ensure!(
-                        pin.url.is_some() && pin.checksum.is_some(),
-                        "the project's Python runtime source pin needs both an exact URL and checksum"
+                        pin.url.is_some() && (pin.source_python.is_none() || pin.checksum.is_some()),
+                        "the project's Python runtime source pin needs an exact URL"
                     );
                     ensure!(
                         (pin.install.is_none() || pin.source_python.is_some())
@@ -247,10 +247,10 @@ mod tests {
         )
         .unwrap()
     }
-    fn lock(checksum: &str) -> String {
+    fn lock(build: &str) -> String {
         let platform = crate::backend::platform_target::PlatformTarget::from_current().to_key();
         format!(
-            "lockfile_version=3\n[[tools.python]]\nversion='3.13.16'\nbackend='core:python'\nspecifiers=['3.13.16']\n[tools.python.platforms.{platform}]\nurl='https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.13.16+20261013-aarch64-apple-darwin-install_only_stripped.tar.gz'\nchecksum='{checksum}'\nprovenance='github-attestations'\n"
+            "lockfile_version=3\n[[tools.python]]\nversion='3.13.16'\nbackend='core:python'\nspecifiers=['3.13.16']\n[tools.python.platforms.{platform}]\nurl='https://github.com/astral-sh/python-build-standalone/releases/download/{build}/cpython-3.13.16+{build}-aarch64-apple-darwin-install_only_stripped.tar.gz'\n"
         )
     }
     #[test]
@@ -258,16 +258,15 @@ mod tests {
         let owner = tempfile::tempdir().unwrap();
         let root = owner.path().canonicalize().unwrap();
         std::fs::write(root.join("pakro.toml"), "[tools]\npython='3.13.16'\n").unwrap();
-        let checksum = format!("sha256:{}", "a".repeat(64));
-        let document = lock(&checksum);
+        let document = lock("20261013");
         std::fs::write(root.join("pakro.lock"), &document).unwrap();
         let observed = observe(&root);
         let request =
             crate::programs::shared::exact_version::exact_python_request("3.13.16").unwrap();
         let pin = observed_runtime_pin(&observed, &request).unwrap().unwrap();
-        assert_eq!(pin.checksum.as_deref(), Some(checksum.as_str()));
+        assert!(pin.checksum.is_none());
         assert!(pin.url.as_deref().unwrap().contains("20261013"));
-        assert!(pin.provenance.is_some());
+        assert!(pin.provenance.is_none());
         assert_eq!(
             std::fs::read_to_string(root.join("pakro.lock")).unwrap(),
             document
@@ -280,23 +279,15 @@ mod tests {
         let root = owner.path().canonicalize().unwrap();
         std::fs::write(root.join("pakro.toml"), "[tools]\npython='3.13.16'\n").unwrap();
         std::fs::write(root.join("pakro.local.toml"), "[tools]\npython='3.13.16'\n").unwrap();
-        std::fs::write(
-            root.join("pakro.lock"),
-            lock(&format!("sha256:{}", "a".repeat(64))),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("pakro.local.lock"),
-            lock(&format!("sha256:{}", "b".repeat(64))),
-        )
-        .unwrap();
+        std::fs::write(root.join("pakro.lock"), lock("20261013")).unwrap();
+        std::fs::write(root.join("pakro.local.lock"), lock("20261014")).unwrap();
         let observed = observe(&root);
         let request =
             crate::programs::shared::exact_version::exact_python_request("3.13.16").unwrap();
         assert!(observed_runtime_pin(&observed, &request).is_err());
         drop(observed);
         std::fs::remove_file(root.join("pakro.local.lock")).unwrap();
-        let document = lock(&format!("sha256:{}", "a".repeat(64)))
+        let document = lock("20261013")
             .lines()
             .filter(|line| !line.starts_with("url="))
             .collect::<Vec<_>>()
@@ -311,7 +302,7 @@ mod tests {
         let owner = tempfile::tempdir().unwrap();
         let root = owner.path().canonicalize().unwrap();
         std::fs::write(root.join("pakro.toml"), "[tools]\npython='3.13.16'\n").unwrap();
-        let document = lock(&format!("sha256:{}", "a".repeat(64)))
+        let document = lock("20261013")
             .replace("version='3.13.16'", "version='3.13.16+20261009'");
         std::fs::write(root.join("pakro.lock"), &document).unwrap();
         let observed = observe(&root);
@@ -341,7 +332,7 @@ mod tests {
 
     #[test]
     fn p3_update_preserves_the_same_release_build_and_original_source_without_writes() {
-        let document = lock(&format!("sha256:{}", "a".repeat(64)))
+        let document = lock("20261013")
             .replace("version='3.13.16'", "version='3.13.16+20261013'");
         for declaration in ["3.13.16", "3.13.16+20261013"] {
             let owner = update_fixture(&document, declaration);
@@ -355,7 +346,8 @@ mod tests {
             let strict = observed_runtime_pin(&observed, &request).unwrap().unwrap();
             assert_eq!(pin, strict);
             assert!(pin.url.as_deref().unwrap().contains("3.13.16+20261013"));
-            assert!(pin.provenance.is_some());
+            assert!(pin.checksum.is_none());
+            assert!(pin.provenance.is_none());
             assert_eq!(
                 std::fs::read_to_string(root.join("pakro.lock")).unwrap(),
                 document
@@ -366,7 +358,7 @@ mod tests {
 
     #[test]
     fn p3_update_can_retarget_version_or_build_without_inheriting_the_old_pin() {
-        let document = lock(&format!("sha256:{}", "a".repeat(64)))
+        let document = lock("20261013")
             .replace("version='3.13.16'", "version='3.13.16+20261013'");
         for declaration in ["3.14.0", "3.13.16+20261025"] {
             let owner = update_fixture(&document, declaration);
@@ -385,7 +377,7 @@ mod tests {
             );
         }
         // Original P2 entries can carry the build only in their exact URL.
-        let bare_entry = lock(&format!("sha256:{}", "a".repeat(64)));
+        let bare_entry = lock("20261013");
         let owner = update_fixture(&bare_entry, "3.13.16+20261013");
         let observed = observe(&owner.path().canonicalize().unwrap());
         let matching =
@@ -408,17 +400,16 @@ mod tests {
 
     #[test]
     fn p3_update_retarget_does_not_hide_corrupt_or_unsupported_old_lock_facts() {
-        let valid = lock(&format!("sha256:{}", "a".repeat(64)))
+        let valid = lock("20261013")
             .replace("version='3.13.16'", "version='3.13.16+20261013'");
         let documents = [
             valid.replace("backend='core:python'", "backend='asdf:python'"),
             valid.replace("specifiers=", "options={compile='true'}\nspecifiers="),
             valid.lines().filter(|line| !line.starts_with("url=")).collect::<Vec<_>>().join("\n"),
-            valid.replace(&format!("sha256:{}", "a".repeat(64)), "sha256:broken"),
             valid.replace("tools.python", "tools.oldalias")
-                .replace(&format!("sha256:{}", "a".repeat(64)), "sha256:broken"),
-            valid.replace("provenance='github-attestations'", "install='external'"),
-            valid.replace("provenance='github-attestations'", "additional_artifacts=[{url='https://example.invalid/extra',checksum='sha256:broken'}]"),
+                .replace("https://github.com/astral-sh/python-build-standalone", "https://example.invalid"),
+            format!("{valid}install='external'\n"),
+            format!("{valid}additional_artifacts=[{{url='https://example.invalid/extra',checksum='sha256:broken'}}]\n"),
             valid.replace("version='3.13.16+20261013'", "version='3.13'"),
             valid.replace("version='3.13.16+20261013'", "version='3.13.16+20261009'"),
             valid.replace("lockfile_version=3", "lockfile_version=9999"),
@@ -443,11 +434,17 @@ mod tests {
 
     #[test]
     fn p3_update_retarget_rejects_conflicting_old_lock_owners() {
-        let document = lock(&format!("sha256:{}", "a".repeat(64)));
+        let document = lock("20261013");
         let owner = update_fixture(&document, "3.14.0");
         let root = owner.path().canonicalize().unwrap();
         std::fs::write(root.join("pakro.local.toml"), "# overlay\n").unwrap();
-        let other = lock(&format!("sha256:{}", "b".repeat(64)));
+        let other = lock("20261014")
+            .replace("version='3.13.16'", "version='3.13.16'")
+            .replace(
+                "cpython-3.13.16+20261014-aarch64-apple-darwin-install_only_stripped.tar.gz",
+                "cpython-3.13.16+20261013-aarch64-apple-darwin-install_only.tar.gz",
+            )
+            .replace("/20261014/", "/20261013/");
         std::fs::write(root.join("pakro.local.lock"), &other).unwrap();
         let observed = observe(&root);
         let request =

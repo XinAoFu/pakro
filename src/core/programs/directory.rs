@@ -22,7 +22,7 @@ pub struct DirectoryPython {
     pub bin_dirs: Vec<PathBuf>,
     pub executable: PathBuf,
     pub version: String,
-    pub(crate) activation: Option<(crate::packages::conda_scripts::activation::ActivationPlan, PathBuf)>,
+    pub(crate) activation: Option<(crate::packages::conda_scripts::activation::ActivationPlans, PathBuf)>,
 }
 impl DirectoryPython {
     pub fn activation_changes(&self, original: &std::collections::BTreeMap<String, String>) -> Result<std::collections::BTreeMap<String, Option<String>>> {

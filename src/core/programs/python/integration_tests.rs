@@ -283,10 +283,6 @@ async fn f3_e2e_stage_real_language() {
         std::env::var_os("PAKRO_TEST_PYTHON_ARCHIVE")
             .expect("set PAKRO_TEST_PYTHON_ARCHIVE to the verified local Python 3.13.16 archive"),
     );
-    let digest: pakro_store::Digest =
-        "sha256-16a5332fb0dcb77f163fc8f8cbccd95be1644cc53e68e5d2a79f50afd6680a0e"
-            .parse()
-            .unwrap();
     let (_, _, target, flavor) = crate::plugins::core::python::native::pbs_filename(filename)
         .unwrap()
         .unwrap();
@@ -294,7 +290,6 @@ async fn f3_e2e_stage_real_language() {
         url: Some(format!(
             "https://github.com/astral-sh/python-build-standalone/releases/download/20261013/{filename}"
         )),
-        checksum: Some(digest.to_string().replacen('-', ":", 1)),
         ..Default::default()
     };
     let plan = crate::plugins::core::python::native::pipeline::RuntimeInstallPlan::from_locked(
@@ -304,10 +299,9 @@ async fn f3_e2e_stage_real_language() {
     let spec = crate::libraries::language::repository::LanguageInstallSpec::from_plan(&plan, false)
         .unwrap();
     let lease = crate::programs::install::runtime::prepare_language(&spec, &context, || async {
-        spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             std::fs::File::open(&archive)?,
             filename,
-            digest,
             64 * 1024 * 1024,
             context.requested_cache_root(),
         )

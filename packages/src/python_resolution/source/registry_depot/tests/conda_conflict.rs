@@ -1,5 +1,5 @@
 use super::*;
-use crate::libraries::package::conda::{prepare_conda_layout, publish_conda_package};
+use crate::libraries::package::conda::{prepare_conda_layout, prepare_conda_package};
 use crate::packages::conda_artifact;
 use crate::programs::install::mixed::resolve_wheels;
 
@@ -11,13 +11,19 @@ async fn mixed_conflict_uses_installable_packages_and_reports_requirements() {
     let consumer = wheel("consumer", "1.0", &["dep>=1,<2"], "");
     let compatible = wheel("compatible", "1.0", &["dep>=2,<3"], "");
     let dep = wheel("dep", "1.0", &[], "");
+    let cyclea = wheel("cyclea", "1.0", &["cycleb==1.0", "dep>=2,<3"], "");
+    let cycleb = wheel("cycleb", "1.0", &["cyclea==1.0"], "");
     let peer = Peer::new(move |target| match target {
         "/simple/consumer/" => Reply::page("consumer", vec![wire_file("consumer-1.0-py3-none-any.whl")]),
         "/simple/compatible/" => Reply::page("compatible", vec![wire_file("compatible-1.0-py3-none-any.whl")]),
         "/simple/dep/" => Reply::page("dep", vec![wire_file(DEP)]),
+        "/simple/cyclea/" => Reply::page("cyclea", vec![wire_file("cyclea-1.0-py3-none-any.whl")]),
+        "/simple/cycleb/" => Reply::page("cycleb", vec![wire_file("cycleb-1.0-py3-none-any.whl")]),
         "/files/consumer-1.0-py3-none-any.whl" => Reply::file(&consumer),
         "/files/compatible-1.0-py3-none-any.whl" => Reply::file(&compatible),
         "/files/dep-1.0-py3-none-any.whl" => Reply::file(&dep),
+        "/files/cyclea-1.0-py3-none-any.whl" => Reply::file(&cyclea),
+        "/files/cycleb-1.0-py3-none-any.whl" => Reply::file(&cycleb),
         _ => Reply::missing(),
     });
     let fixture = Fixture::new(&peer);
@@ -64,9 +70,12 @@ async fn mixed_conflict_uses_installable_packages_and_reports_requirements() {
         1024 * 1024, context.requested_cache_root(),
     ).unwrap();
     let tree = conda_artifact::extract_project(&context, &mut artifact, &record).unwrap();
-    let package = publish_conda_package(
-        &context, &mut artifact, &tree, std::slice::from_ref(&record), &[], None,
+    let prepared = prepare_conda_package(
+        &context, &mut artifact, &tree, std::slice::from_ref(&record), language.spec(),
     ).unwrap();
+    let key = prepared.manifest.key();
+    drop(prepared.publish().unwrap());
+    let package = crate::libraries::package::lease::acquire_package(&context, key).unwrap().unwrap();
     let root = BoundPythonLock::acquire(
         &fixture.root.path().join("pakro.lock"), Default::default(), context.policy().deadline,
     ).unwrap();
@@ -77,6 +86,8 @@ async fn mixed_conflict_uses_installable_packages_and_reports_requirements() {
     for (declaration, fixed, code) in [
         ("consumer==1.0", false, "import consumer, dep; assert consumer.VALUE == 42 and dep.VALUE == 42"),
         ("compatible==1.0", true, "import compatible, dep; assert compatible.VALUE == 42 and dep.VALUE == 84"),
+        ("cyclea==1.0", true, "import cyclea, cycleb, dep; assert cyclea.VALUE == cycleb.VALUE == 42 and dep.VALUE == 84"),
+        ("dep==2.0", true, "import dep; assert dep.VALUE == 84"),
     ] {
         let owners = if fixed {
             conda_metadata::inspect_conda_distributions(&context, &package, &tree).unwrap()
@@ -85,6 +96,12 @@ async fn mixed_conflict_uses_installable_packages_and_reports_requirements() {
             &context, &language, &root, &[declaration.into()],
             fixture.context(&endpoints, &policy), owners,
         ).await.unwrap();
+        if declaration == "cyclea==1.0" {
+            let a = result.wheels.iter().find(|package| package.manifest().name() == "cyclea").unwrap().manifest();
+            let b = result.wheels.iter().find(|package| package.manifest().name() == "cycleb").unwrap().manifest();
+            assert!(a.facts.dependencies.contains(&b.key()) && b.facts.dependencies.contains(&a.key()));
+            assert!(a.facts.dependencies.contains(&package.manifest().key()));
+        }
         let mut packages = result.wheels.clone();
         let projected = if fixed {
             packages.push(package.clone());

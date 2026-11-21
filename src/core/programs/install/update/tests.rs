@@ -138,9 +138,9 @@ fn model_without_fingerprint(
     PythonLockModel::from_parts(&[pin.clone()], &groups, Default::default()).unwrap()
 }
 
-fn native(source: &str, checksum: &str) -> String {
+fn native(source: &str) -> String {
     format!(
-        "lockfile_version=4\n[[tools.python]]\nversion='3.15.0+20261013'\nbackend='core:python'\nspecifiers=['3.15.0']\n[tools.python.platforms.macos-arm64]\nurl='{source}'\nchecksum='{checksum}'\n"
+        "lockfile_version=4\n[[tools.python]]\nversion='3.15.0+20261013'\nbackend='core:python'\nspecifiers=['3.15.0']\n[tools.python.platforms.macos-arm64]\nurl='{source}'\n"
     )
 }
 
@@ -158,7 +158,6 @@ fn p3_update_single_old_graph_survives_a_new_interpreter_without_an_old_payload(
     let context = context(&root, false);
     let info = crate::lockfile::PlatformInfo {
         url: Some(SOURCE.into()),
-        checksum: Some(format!("sha256:{}", "00".repeat(32))),
         ..Default::default()
     };
     let target = crate::plugins::core::python::native::RuntimeArchiveTarget::new(
@@ -178,7 +177,7 @@ fn p3_update_single_old_graph_survives_a_new_interpreter_without_an_old_payload(
     let old = model(key.fingerprint(), &[[3; 32]], &pin);
     let bytes = format!(
         "{}\n{}",
-        native(SOURCE, info.checksum.as_deref().unwrap()),
+        native(SOURCE),
         old.encode_projection(Default::default()).unwrap()
     );
     let path = project.join("pakro.lock");
@@ -218,7 +217,6 @@ fn p3_update_ambiguous_or_source_conflicting_old_graphs_are_not_guessed() {
     let context = context(&root, false);
     let info = crate::lockfile::PlatformInfo {
         url: Some(SOURCE.into()),
-        checksum: Some(format!("sha256:{}", "00".repeat(32))),
         ..Default::default()
     };
     let target = crate::plugins::core::python::native::RuntimeArchiveTarget::new(
@@ -245,7 +243,7 @@ fn p3_update_ambiguous_or_source_conflicting_old_graphs_are_not_guessed() {
         std::fs::write(project.join("pakro.toml"), "[tools]\npython='3.16.0'\n").unwrap();
         let original = format!(
             "{}\n{}",
-            native(SOURCE, info.checksum.as_deref().unwrap()),
+            native(SOURCE),
             model.encode_projection(Default::default()).unwrap()
         );
         let path = project.join("pakro.lock");
@@ -337,10 +335,7 @@ async fn p3_update_registered_old_graph_matches_catalog_and_recorded_target_with
     let old_payload = language.root().to_owned();
     let (pin, graph_record) = graph(12);
     let old = model(key.fingerprint(), &[old_target], &pin);
-    let native = native(
-        source.url.as_deref().unwrap(),
-        source.checksum.as_deref().unwrap(),
-    );
+    let native = native(source.url.as_deref().unwrap());
     let path = project.join("pakro.lock");
     std::fs::write(
         &path,

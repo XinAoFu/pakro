@@ -258,7 +258,7 @@ pub(crate) fn open_existing_project_lock(
     open_project_lock_with_requirement(writer, identity, true)
 }
 
-fn open_project_lock_with_requirement(
+pub(crate) fn open_project_lock_with_requirement(
     writer: &pakro_store::control::StoreWriter,
     identity: &ProjectIdentity,
     require_existing: bool,

@@ -137,7 +137,7 @@ pub(crate) async fn install_source(context: &OperationContext, version: &str,
     // The official source's fixed install script is an input executable, not
     // an executable grant over the writable build directory.
     let mut programs = tools.programs.clone(); programs.push(raw.root().join("install-sh"));
-    let mut session = NativeBuildSession::start_owned(NativeBuildConfig { bootstrap: tools.bootstrap.clone(), fixed_programs: programs,
+    let mut session = NativeBuildSession::start_owned(NativeBuildConfig { unpublished_output: None, bootstrap: tools.bootstrap.clone(), fixed_programs: programs,
         sandbox: SandboxConfig { allow_read: reads.clone(), allow_write: vec![work.clone()], ..Default::default() }, workspace: workspace.clone(),
         exec_pool: workspace.join("native-pool"), generated_roots: vec![work.clone()], requests: workspace.join("native-requests"),
         responses: workspace.join("native-responses"), unshare: tools.unshare.clone() }, raw.native_cleanup_owner()).await?;
@@ -225,7 +225,7 @@ pub(crate) async fn install_source(context: &OperationContext, version: &str,
     let mut programs = vec![entrypoint.clone(), inspector.clone()];
     programs.extend(frozen.programs.iter().filter(|(role,_)|role.starts_with("runtime-loader."))
         .map(|(_,program)|program.path.clone()));
-    let mut validation = NativeBuildSession::start_owned(NativeBuildConfig { bootstrap: tools.bootstrap.clone(),fixed_programs:programs,
+    let mut validation = NativeBuildSession::start_owned(NativeBuildConfig { unpublished_output: None, bootstrap: tools.bootstrap.clone(),fixed_programs:programs,
         sandbox:SandboxConfig { allow_read:validation_reads,allow_write:vec![writable.clone()],..Default::default() },workspace:allocation,
         exec_pool:controls.join("pool"),generated_roots:vec![writable.clone()],requests:controls.join("requests"),responses:controls.join("responses"),unshare:tools.unshare.clone() }, owner.native_cleanup_owner()).await?;
     let mut validation_environment = BTreeMap::from([("LANG".into(),"C".into()),("LC_ALL".into(),"C".into()),

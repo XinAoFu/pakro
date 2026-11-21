@@ -53,6 +53,8 @@ struct PreparingPackages {
     leases: [u64; 2],
     build: [u64; 2],
     members: Vec<crate::libraries::package::manifest::PackageManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<crate::libraries::language::publication::PreparedLanguageRecord>,
 }
 
 // Journal UUIDs have one fixed wire spelling without enabling additional
@@ -144,6 +146,7 @@ fn decode(snapshot: &ControlSnapshot, expected: Option<Uuid>) -> Result<Journal>
                     && preparing.members.len() <= 65536,
                 "PendingRecovery: invalid package preparation stage"
             );
+            if let Some(language) = &preparing.language { language.validate()?; }
             let mut keys = std::collections::BTreeSet::new();
             let mut allocations = std::collections::BTreeSet::new();
             for member in &preparing.members {
@@ -366,31 +369,52 @@ pub(super) fn project_state(
     hash.finalize().into()
 }
 
+pub(crate) struct PreparedPackagePublication<'a> {
+    writer: &'a StoreWriter,
+    guard: &'a pakro_store::control::lease::ObjectLease,
+    session: &'a ProjectLockSession,
+    snapshot: ControlSnapshot,
+    journal: Journal,
+}
+impl PreparedPackagePublication<'_> {
+    pub(crate) fn resume(&self, context: &OperationContext) -> Result<()> {
+        self.guard.check_binding()?;
+        self.session.check_binding()?;
+        package_recovery::resume(context, &self.journal)
+    }
+    pub(crate) fn complete(self) -> Result<()> {
+        self.guard.check_binding()?;
+        self.session.check_binding()?;
+        self.writer.control(ControlLimits::default())?.remove(&self.snapshot)
+    }
+}
+
 /// Record prepared Conda package owners in the project's existing P2 journal.
 /// The caller must already hold the project guard and retain all package owners.
 /// This prepares recovery only; it does not publish a package or change the lock.
-#[allow(dead_code)]
-pub(crate) fn prepare_package_publication(
+pub(crate) fn prepare_package_publication<'a>(
     context: &OperationContext,
     observed: &ObservedProjectInputs,
     expected: &crate::libraries::project::state::ExpectedProjectState,
-    writer: &StoreWriter,
+    writer: &'a StoreWriter,
     project_lock: &pakro_store::control::lease::StableLock,
-    project_guard: &pakro_store::control::lease::ObjectLease,
+    project_guard: &'a pakro_store::control::lease::ObjectLease,
     transaction: Uuid,
-    lock_path: &Path,
+    session: &'a ProjectLockSession,
     members: &mut [(
         &mut crate::packages::python_environment::prefix::UnpublishedPrefix,
         &crate::libraries::package::manifest::PackageManifest,
     )],
     dependencies: &[crate::libraries::package::lease::PackageLease],
     language: Option<&crate::libraries::language::lease::LanguageLease>,
-) -> Result<()> {
+    prepared_language: Option<&crate::libraries::language::publication::VerifiedLanguage>,
+) -> Result<PreparedPackagePublication<'a>> {
     use crate::packages::python_environment::prefix::verify::{
         InventoryRoot, PrefixInventoryLimits, observe_tree_inventory,
     };
     use pakro_store::control::lease::LeaseMode;
     context.checkpoint()?;
+    let lock_path = session.canonical_target();
     ensure!(
         context.policy().writes.libraries && context.policy().writes.project_selection,
         "operation policy forbids package publication"
@@ -432,16 +456,8 @@ pub(crate) fn prepare_package_publication(
             && lock_path.extension().is_some_and(|name| name == "lock"),
         "package preparation lock target was not observed"
     );
-    let session = ProjectLockSession::acquire(lock_path, MAX_LOCK, context.policy().deadline)?;
-    ensure!(
-        session.canonical_target() == lock_path,
-        "package preparation lock target is an alias"
-    );
+    session.check_binding()?;
     let old = session.snapshot()?;
-    ensure!(
-        old.bytes() == observed.document(lock_path),
-        "package preparation lock changed"
-    );
     let mut keys = std::collections::BTreeSet::new();
     let mut references = std::collections::BTreeSet::new();
     for dependency in dependencies {
@@ -458,6 +474,10 @@ pub(crate) fn prepare_package_publication(
         language.check_binding()?;
         references.insert(pakro_store::Digest::Sha256(language.key().fingerprint()).to_string());
     }
+    let prepared_language_record = prepared_language.map(|language| language.preparation_record()).transpose()?;
+    if let Some(language) = &prepared_language_record {
+        references.insert(pakro_store::Digest::Sha256(language.key()).to_string());
+    }
     let mut manifests = Vec::with_capacity(members.len());
     let mut namespace = None;
     for (prefix, manifest) in members.iter_mut() {
@@ -469,7 +489,8 @@ pub(crate) fn prepare_package_publication(
         ensure!(
             manifest
                 .language
-                .is_none_or(|key| language.is_some_and(|held| held.key().fingerprint() == key)),
+                .is_none_or(|key| language.is_some_and(|held| held.key().fingerprint() == key)
+                    || prepared_language_record.as_ref().is_some_and(|prepared| prepared.key() == key)),
             "prepared package's Python is not held"
         );
         let facts = prefix.generation_identity()?.facts()?;
@@ -506,6 +527,10 @@ pub(crate) fn prepare_package_publication(
             "prepared package dependency is not held by this group"
         );
     }
+    if let Some(language) = &prepared_language_record {
+        ensure!(language.dependencies().iter().all(|key| keys.contains(key)),
+            "prepared language runtime dependency is not held by this group");
+    }
     let (store, leases, build) = namespace.context("package preparation has no store")?;
     let journal = Journal {
         schema: 2,
@@ -527,6 +552,7 @@ pub(crate) fn prepare_package_publication(
             leases,
             build,
             members: manifests,
+            language: prepared_language_record,
         }),
     };
     let bytes = serde_json::to_vec(&journal)?;
@@ -535,7 +561,7 @@ pub(crate) fn prepare_package_publication(
         "package preparation journal exceeds its budget"
     );
     observed.recheck()?;
-    session.recheck(&old)?;
+    session.check_binding()?;
     project_guard.check_binding()?;
     // On an uncertain CAS outcome every original allocation stays available to
     // recovery. If absence is confirmed, cleanup can be re-enabled.
@@ -547,6 +573,7 @@ pub(crate) fn prepare_package_publication(
             return Err(error);
         }
     }
+    if let Some(language) = prepared_language { language.retain_for_preparation(true); }
     let result = writer.control(ControlLimits::default())?.replace(
         ControlNamespace::Journals,
         &name(identity.as_uuid()),
@@ -562,10 +589,11 @@ pub(crate) fn prepare_package_publication(
             for (prefix, _) in members.iter_mut() {
                 prefix.release_publication_journal_retention();
             }
+            if let Some(language) = prepared_language { language.retain_for_preparation(false); }
         }
         return Err(error);
     }
-    Ok(())
+    Ok(PreparedPackagePublication { writer, guard: project_guard, session, snapshot: result?, journal })
 }
 
 /// Unfinished preparation protects its exact new objects as well as the old
@@ -613,6 +641,7 @@ pub(crate) fn pending_protections(
         }
         if let Some(preparing) = journal.preparing_packages {
             references.extend(preparing.members.iter().map(|member| member.key()));
+            if let Some(language) = preparing.language { references.push(language.key()); }
         }
         references.sort_unstable();
         references.dedup();

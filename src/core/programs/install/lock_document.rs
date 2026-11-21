@@ -105,14 +105,9 @@ fn prepare_document_inner(
                 .context("actual language source URL is missing")?,
         ),
     );
-    platform.insert(
-        "checksum",
-        toml_edit::value(
-            source
-                .checksum
-                .context("actual language source checksum is missing")?,
-        ),
-    );
+    if let Some(checksum) = source.checksum {
+        platform.insert("checksum", toml_edit::value(checksum));
+    }
     let mut platforms = toml_edit::Table::new();
     platforms.insert(
         &crate::backend::platform_target::PlatformTarget::from_current().to_key(),
@@ -293,10 +288,21 @@ fn overlay_runtime_source(
     if let Some(platform) = platforms.get_mut(target) {
         let platform = platform.as_table_mut().context("native runtime target must be a table")?;
         let replacement = new_platform.as_table_mut().unwrap();
-        for field in ["url", "checksum"] {
-            replace_value_preserving_decor(platform, field,
-                replacement.remove(field).unwrap().into_value().unwrap())?;
+        replace_value_preserving_decor(
+            platform,
+            "url",
+            replacement.remove("url").unwrap().into_value().unwrap(),
+        )?;
+        if let Some(checksum) = replacement.remove("checksum") {
+            replace_value_preserving_decor(
+                platform,
+                "checksum",
+                checksum.into_value().unwrap(),
+            )?;
+        } else {
+            platform.remove("checksum");
         }
+        platform.remove("provenance");
         for field in ["install", "source_python"] {
             if let Some(value) = replacement.remove(field) { platform.insert(field, value); }
             else { platform.remove(field); }

@@ -171,7 +171,6 @@ pub(crate) async fn real_language(context: &OperationContext) -> LanguageLease {
         url: Some(format!(
             "https://github.com/astral-sh/python-build-standalone/releases/download/20261013/{filename}"
         )),
-        checksum: Some(digest.to_string().replacen('-', ":", 1)),
         ..Default::default()
     };
     let spec = LanguageInstallSpec::from_plan(
@@ -180,10 +179,9 @@ pub(crate) async fn real_language(context: &OperationContext) -> LanguageLease {
     )
     .unwrap();
     crate::programs::install::runtime::prepare_language(&spec, context, || async {
-        spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             std::fs::File::open(path)?,
             filename,
-            digest,
             64 * 1024 * 1024,
             context.requested_cache_root(),
         )

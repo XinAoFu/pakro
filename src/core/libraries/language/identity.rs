@@ -82,6 +82,7 @@ impl AsRef<[u8; 32]> for TargetIdentity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LanguageInput {
     Artifact(ArtifactId),
+    Release([u8; 32]),
     CondaArtifact {
         artifact: ArtifactId,
         channel: [u8; 32],
@@ -124,6 +125,10 @@ impl LanguageKey {
             LanguageInput::Artifact(artifact) => {
                 hash.field(b"artifact");
                 hash.digest(artifact.digest());
+            }
+            LanguageInput::Release(release) => {
+                hash.field(b"release");
+                hash.field(&release);
             }
             LanguageInput::CondaArtifact { artifact, channel } => {
                 hash.field(b"conda-artifact");

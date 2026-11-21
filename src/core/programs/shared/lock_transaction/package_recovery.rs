@@ -110,6 +110,7 @@ pub(super) fn resume(context: &OperationContext, journal: &Journal) -> Result<()
         .members
         .iter()
         .flat_map(|item| item.facts.dependencies.iter().copied())
+        .chain(group.language.iter().flat_map(|language| language.dependencies().iter().copied()))
         .filter(|key| !member_keys.contains(key))
         .collect::<BTreeSet<_>>();
     let mut held_dependencies = Vec::new();
@@ -123,6 +124,7 @@ pub(super) fn resume(context: &OperationContext, journal: &Journal) -> Result<()
         .members
         .iter()
         .filter_map(|item| item.language)
+        .filter(|key| group.language.as_ref().is_none_or(|language| language.key() != *key))
         .collect::<BTreeSet<_>>();
     let mut held_languages = Vec::new();
     if !languages.is_empty() {
@@ -143,77 +145,115 @@ pub(super) fn resume(context: &OperationContext, journal: &Journal) -> Result<()
             held_languages.push(held);
         }
     }
-    let mut ordered = group.members.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|item| item.key());
-    let mut owners = Vec::new();
-    for member in ordered {
-        let lock = StableLock::open_existing(
-            &build,
-            &format!("{}.lock", member.storage.allocation),
-            lease::uid(),
-            lease::identity(member.storage.lock),
-        )?;
-        let held = lock.acquire(LeaseMode::Exclusive, context.policy().deadline)?;
-        let root = open_directory(&store, member.storage.allocation.as_str())?;
-        let owner = OriginalPackage {
-            context,
-            store: &store,
-            leases: &leases,
-            build: &build,
-            root,
-            path: package_path.join(&member.storage.allocation),
-            manifest: member,
-            namespace: group,
-            lock,
-            held,
-        };
-        owner.check_binding()?;
-        ensure!(
-            observe_tree_inventory(&owner, PrefixInventoryLimits::default())?
-                == member.storage.inventory,
-            "PendingRecovery: original package inventory changed"
-        );
-        lease::validate_package_facts(&owner.root, member)?;
-        owners.push(owner);
-    }
-    let writer = StoreWriter::open_existing(
-        &package_path,
-        lease::uid(),
-        RootLimits::default(),
-        context.policy().deadline,
-    )?;
-    ensure!(
-        lease::pair(writer.root_handle())? == group.store,
-        "PendingRecovery: package writer store changed"
-    );
-    for owner in &owners {
-        owner.check_binding()?;
-        let bytes = serde_json::to_vec(owner.manifest)?;
-        let mut control = writer.control(ControlLimits::default())?;
-        let name = manifest::package_name(&owner.manifest.key());
-        if let Some(existing) = control.read(ControlNamespace::Catalog, &name)? {
-            ensure!(
-                existing.bytes() == bytes,
-                "PendingRecovery: Ready package differs from original prepared member"
-            );
-        } else {
-            ensure!(
-                control
-                    .read(ControlNamespace::Journals, &format!("deleting-{name}"))?
-                    .is_none(),
-                "PendingRecovery: prepared package has an unfinished deletion; run pakro prune before installing again"
-            );
-            control.replace(ControlNamespace::Catalog, &name, None, &bytes)?;
+    loop {
+        // Acquire winners before taking any original allocation EX. An equal key
+        // can have been published by a different project into another allocation.
+        let mut ready = std::collections::BTreeMap::new();
+        for member in &group.members {
+            if let Some(held) = lease::acquire_package(context, member.key())? {
+                let winner = held.manifest();
+                ensure!(winner.facts == member.facts && winner.language == member.language
+                    && winner.target == member.target && winner.filename == member.filename,
+                    "PendingRecovery: Ready package differs from prepared package facts");
+                if winner.storage.allocation == member.storage.allocation {
+                    ensure!(serde_json::to_vec(winner)? == serde_json::to_vec(member)?,
+                        "PendingRecovery: original Ready package storage changed");
+                }
+                ready.insert(member.key(), held);
+            }
         }
+        let ready_language = group.language.as_ref().map(|record| record.acquire_ready(context)).transpose()?.flatten();
+        let prepared_language = if ready_language.is_none() {
+            group.language.as_ref().map(|record|
+                crate::libraries::language::publication::VerifiedLanguage::reopen_prepared(context, record)
+            ).transpose()?
+        } else { None };
+        let mut ordered = group.members.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|item| item.key());
+        let mut owners = Vec::new();
+        for member in ordered {
+            let winner = ready.get(&member.key());
+            if winner.is_some_and(|winner| winner.manifest().storage.allocation == member.storage.allocation) {
+                continue;
+            }
+            let lock = StableLock::open_existing(&build, &format!("{}.lock", member.storage.allocation),
+                lease::uid(), lease::identity(member.storage.lock))?;
+            let held = lock.acquire(LeaseMode::Exclusive, context.policy().deadline)?;
+            let root = match open_directory(&store, member.storage.allocation.as_str()) {
+                Ok(root) => root,
+                Err(error) if winner.is_some() && error.downcast_ref::<nix::errno::Errno>() == Some(&nix::errno::Errno::ENOENT) => continue,
+                Err(error) => return Err(error),
+            };
+            let owner = OriginalPackage {
+                context, store: &store, leases: &leases, build: &build, root,
+                path: package_path.join(&member.storage.allocation), manifest: member,
+                namespace: group, lock, held,
+            };
+            owner.check_binding()?;
+            if winner.is_some() {
+                let actual = crate::packages::python_environment::prefix::verify::observe_inventory_for_removal(
+                    &owner, PrefixInventoryLimits::default())?;
+                let expected = member.storage.inventory.entries().iter()
+                    .map(|entry| (entry.relative.as_path(), entry)).collect::<std::collections::BTreeMap<_, _>>();
+                ensure!(actual.same_root_binding(&member.storage.inventory)
+                    && actual.entries().iter().all(|entry| expected.get(entry.relative.as_path()) == Some(&entry)),
+                    "PendingRecovery: unused original package contains changed or unknown content: {}", owner.path.display());
+                owners.push((owner, Some(actual)));
+            } else {
+                ensure!(observe_tree_inventory(&owner, PrefixInventoryLimits::default())? == member.storage.inventory,
+                    "PendingRecovery: original package inventory changed");
+                lease::validate_package_facts(&owner.root, member)?;
+                owners.push((owner, None));
+            }
+        }
+        let writer = StoreWriter::open_existing(&package_path, lease::uid(), RootLimits::default(), context.policy().deadline)?;
+        ensure!(lease::pair(writer.root_handle())? == group.store, "PendingRecovery: package writer store changed");
+        if owners.iter().all(|(_, remaining)| remaining.is_some()) && prepared_language.is_none() {
+            // All selected objects have real Ready SH. Only redundant original
+            // allocations are removed, using their own EX and original entries.
+            for (owner, remaining) in &owners {
+                for entry in remaining.as_ref().expect("redundant original").entries().iter().rev() {
+                    owner.check_binding()?;
+                    let mut parent = owner.root.try_clone()?;
+                    for part in entry.relative.parent().expect("inventory path has a parent").components() {
+                        parent = open_directory(&parent, part.as_os_str())?;
+                    }
+                    ensure_entry_identity(&parent, entry.relative.file_name().expect("inventory leaf").to_str().context("inventory path is not UTF-8")?,
+                        lease::identity(entry.identity))?;
+                    nix::unistd::unlinkat(&parent, entry.relative.file_name().expect("inventory leaf"),
+                        if matches!(entry.kind, crate::packages::python_environment::prefix::verify::TreeInventoryKind::Directory) {
+                            nix::unistd::UnlinkatFlags::RemoveDir
+                        } else { nix::unistd::UnlinkatFlags::NoRemoveDir })?;
+                }
+                owner.check_binding()?;
+                nix::unistd::unlinkat(&store, owner.manifest.storage.allocation.as_str(), nix::unistd::UnlinkatFlags::RemoveDir)?;
+            }
+            store.sync_all()?;
+            for dependency in &held_dependencies { dependency.check_binding()?; }
+            for language in &held_languages { language.check_binding()?; }
+            return Ok(());
+        }
+        for (owner, remaining) in &owners {
+            if remaining.is_none() {
+                crate::packages::python_environment::prefix::sync_shared_inventory(owner, &owner.manifest.storage.inventory)?;
+            }
+        }
+        store.sync_all()?;
+        for (owner, remaining) in &owners {
+            if remaining.is_some() { continue; }
+            let mut control = writer.control(ControlLimits::default())?;
+            let name = manifest::package_name(&owner.manifest.key());
+            if control.read(ControlNamespace::Catalog, &name)?.is_some() { continue; }
+            ensure!(control.read(ControlNamespace::Journals, &format!("deleting-{name}"))?.is_none(),
+                "PendingRecovery: prepared package has an unfinished deletion; run pakro prune before installing again");
+            control.replace(ControlNamespace::Catalog, &name, None, &serde_json::to_vec(owner.manifest)?)?;
+        }
+        let published_language = prepared_language.map(|language|
+            crate::libraries::language::publication::publish_language_owned(language, || Ok(()))
+        ).transpose()?;
+        drop(published_language);
+        drop(owners);
+        // Re-enter only after releasing every original EX; acquiring the newly
+        // Ready objects also validates any winner that arrived during publication.
     }
-    for owner in &owners {
-        owner.check_binding()?;
-    }
-    for dependency in &held_dependencies {
-        dependency.check_binding()?;
-    }
-    for language in &held_languages {
-        language.check_binding()?;
-    }
-    Ok(())
 }

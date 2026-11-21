@@ -1201,13 +1201,17 @@ async fn p9_pbs_wheel_single_platform_lifecycle() {
     fs::create_dir(&probe).unwrap();
     fs::write(probe.join("pakro.toml"), &declaration).unwrap();
     fs::create_dir(&empty).unwrap();
-    let server = http_fixture::Server::start(Some(BTreeMap::from([
+    let routes = BTreeMap::from([
         ("/p9/tag.json".into(), api),
         ("/p9/python.tar.gz".into(), archive),
         ("/p9/simple.json".into(), simple),
         ("/p9/wheel.whl".into(), wheel),
         ("/p9/wheel.whl.metadata".into(), wheel_metadata),
-    ])));
+    ])
+    .into_iter()
+    .map(|(route, path)| (route, (200, path)))
+    .collect::<BTreeMap<_, _>>();
+    let server = http_fixture::Server::start_responses(Some(routes));
     let proxy = http_fixture::Server::start(None);
     let mut probe_env = environment(&root, &probe_storage, false);
     reject_network(&mut probe_env, &proxy);
@@ -1250,6 +1254,16 @@ async fn p9_pbs_wheel_single_platform_lifecycle() {
         serde_json::to_string(&replacements).unwrap().into(),
     );
     success(&binary, &a, &["install"], &warm_env, deadline).await;
+    assert!(
+        server.requests().iter().all(|line| {
+            line.contains("/p9/tag.json")
+                || line.contains("/p9/python.tar.gz")
+                || line.contains("/p9/simple.json")
+                || line.contains("/p9/wheel.whl")
+        }),
+        "initial install sent unexpected verification requests: {:?}",
+        server.requests()
+    );
     assert_eq!(
         proxy.requests().len(),
         probe_requests,
@@ -1257,6 +1271,20 @@ async fn p9_pbs_wheel_single_platform_lifecycle() {
     );
     let lock = fs::read(a.join("pakro.lock")).unwrap();
     fs::write(evidence.join("pakro.lock"), &lock).unwrap();
+    let parsed_lock = crate::lockfile::Lockfile::parse_observed(&lock).unwrap();
+    let python_entries = &parsed_lock.tools()["python"];
+    assert_eq!(python_entries.len(), 1);
+    for info in python_entries[0].platforms.values() {
+        assert!(info.url.is_some());
+        assert!(
+            info.checksum.is_none(),
+            "precompiled Python lock must not write checksum"
+        );
+        assert!(
+            info.provenance.is_none(),
+            "precompiled Python lock must not write provenance"
+        );
+    }
     let payload = success(&binary, &a, &["where", "python"], &warm_env, deadline).await;
     let executable = success(&binary, &a, &["which", "python"], &warm_env, deadline).await;
     let actual = success(

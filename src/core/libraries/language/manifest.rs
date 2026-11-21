@@ -39,7 +39,8 @@ pub(in crate::libraries) struct LanguageManifest {
     pub schema: u32,
     pub key: [u8; 32],
     pub target: [u8; 32],
-    pub artifact: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
     pub filename: String,
     pub source: String,
     pub patch_sysconfig: bool,

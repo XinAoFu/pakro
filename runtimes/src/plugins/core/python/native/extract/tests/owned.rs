@@ -79,11 +79,10 @@ fn verified(
     fixture: &Fixture,
     plan: &RuntimeInstallPlan,
     context: &OperationContext,
-) -> crate::artifact_snapshot::VerifiedArtifact {
-    spool_verified_reader(
+) -> crate::plugins::core::python::native::artifact::NativeArchive {
+    crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
         fs::File::open(&fixture.archive).unwrap(),
-        plan.source().filename(),
-        plan.source().digest(),
+        plan.filename(),
         1024 * 1024,
         context.requested_cache_root(),
     )
@@ -112,14 +111,13 @@ async fn r06_owned_extraction_preserves_internal_links_and_complete_content() {
 }
 
 #[tokio::test]
-async fn r06_wrong_verified_artifact_is_rejected_before_any_payload_write() {
+async fn r06_wrong_archive_filename_is_rejected_before_any_payload_write() {
     let fixture = populated_fixture();
     let context = context(&fixture);
     let (plan, mut owner) = reserve(&fixture, &context);
-    let mut archive = spool_verified_reader(
-        b"different verified bytes".as_slice(),
-        plan.source().filename(),
-        Digest::from_sha256_bytes(b"different verified bytes"),
+    let mut archive = crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
+        b"different archive bytes".as_slice(),
+        "different.tar.gz",
         1024,
         context.requested_cache_root(),
     )
@@ -127,8 +125,8 @@ async fn r06_wrong_verified_artifact_is_rejected_before_any_payload_write() {
     let error = install_into_owner(&plan, &mut archive, &mut owner, false)
         .await
         .err()
-        .expect("different verified artifact must fail");
-    assert!(format!("{error:#}").contains("artifact"), "{error:#}");
+        .expect("different archive filename must fail");
+    assert!(format!("{error:#}").contains("archive"), "{error:#}");
     assert_eq!(fs::read_dir(owner.final_path()).unwrap().count(), 0);
     assert!(!fixture.calls.exists());
 }

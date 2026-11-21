@@ -221,10 +221,12 @@ impl PythonProjectInstall {
                 &self.observed,
             )?;
             if self.source == PythonRuntimeSource::Conda {
-                return super::install::conda_project::install(
+                let result = super::install::conda_project::install(
                     &self.context, &self.observed, &self.conda_requests, &self.expected_project,
                     self.conda_admission.as_ref().expect("Conda project admission"),
-                ).await;
+                ).await?;
+                for warning in result.warnings { eprintln!("{warning}"); }
+                return Ok(());
             }
             preflight_project_lock(
                 &self.context,
@@ -1441,7 +1443,6 @@ mod tests {
     #[cfg(all(unix, feature = "self_update"))]
     #[tokio::test]
     async fn f2_install_context_configured_deadline_stops_acquire_before_ready() {
-        use crate::artifact_snapshot::spool_verified_reader;
         use crate::libraries::language::repository::LanguageRepository;
         use crate::libraries::language::repository::tests::{archive, install_spec};
         use crate::programs::install::runtime::prepare_language;
@@ -1460,10 +1461,9 @@ mod tests {
         let result = prepare_language(&spec, &context, || async {
             entered.store(true, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            spool_verified_reader(
+            crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
                 bytes.as_slice(),
-                spec.plan().source().filename(),
-                spec.plan().source().digest(),
+                spec.plan().filename(),
                 1024 * 1024,
                 context.requested_cache_root(),
             )

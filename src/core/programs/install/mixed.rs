@@ -17,7 +17,7 @@ use crate::packages::python_environment::model::{
 };
 use crate::packages::python_resolution::lock_session::BoundPythonLock;
 use crate::packages::python_resolution::source::registry_depot::closed::{
-    RetainedMixedGraphEvidence, SharedRegistryPackageSource, close_mixed_registry_plan,
+    RetainedMixedGraphEvidence, close_mixed_registry_plan,
 };
 use crate::packages::python_resolution::source::registry_depot::conda_metadata::CondaDistribution;
 use crate::packages::python_resolution::source::registry_depot::{
@@ -454,57 +454,20 @@ fn publish_wheels<'root>(
             })
         })
         .collect();
+    let external = selected.iter().filter_map(|node| closed.conda_owner(node.key))
+        .map(|owner| (owner.package().manifest().key(), owner.package().clone()))
+        .collect::<BTreeMap<_, _>>().into_values().collect::<Vec<_>>();
     let (sources, evidence) = closed.into_shared_package_sources()?;
     let mut sources: BTreeMap<CandidateKey, _> = sources.into_iter().collect();
-    let mut pending = facts;
-    let mut wheels = Vec::new();
-    while !pending.is_empty() {
-        let ready: Vec<_> = pending
-            .iter()
-            .filter_map(|(key, facts)| {
-                facts
-                    .dependencies
-                    .iter()
-                    .all(|dependency| {
-                        !pending
-                            .values()
-                            .any(|candidate| candidate.key == *dependency)
-                    })
-                    .then_some(*key)
-            })
-            .collect();
-        ensure!(
-            !ready.is_empty(),
-            "mixed wheel dependency cycles are not supported yet; pending packages blocked by the cycle: [{}]",
-            pending.values().map(|facts| facts.name.as_str()).collect::<Vec<_>>().join(", ")
-        );
-        for key in ready {
-            evidence.recheck()?;
-            let fact = pending.remove(&key).expect("selected pending wheel");
-            let source = sources
-                .remove(&key)
-                .context("mixed wheel source is missing")?;
-            let lease = match source {
-                SharedRegistryPackageSource::Archive(archive) => {
-                    crate::libraries::package::tree::prepare_package_tree(
-                        context,
-                        language,
-                        fact.clone(),
-                        archive,
-                    )?
-                }
-                SharedRegistryPackageSource::Existing(lease) => {
-                    ensure!(
-                        lease.manifest().facts == fact,
-                        "existing mixed wheel facts differ"
-                    );
-                    lease
-                }
-            };
-            wheels.push(lease);
-        }
-    }
+    let batch = facts.into_iter().map(|(key, fact)| {
+        let source = sources.remove(&key).context("mixed wheel source is missing")?;
+        Ok((fact, source))
+    }).collect::<Result<Vec<_>>>()?;
     ensure!(sources.is_empty(), "unexpected mixed registry source");
+    evidence.recheck()?;
+    let wheels = if batch.is_empty() { Vec::new() } else {
+        crate::libraries::package::layouts::prepare_package_batch(context, language, batch, &external)?
+    };
     evidence.recheck()?;
     language.check_binding()?;
     Ok(MixedWheels {

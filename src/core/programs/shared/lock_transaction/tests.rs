@@ -615,8 +615,10 @@ fn p2_recovery_write_result_never_adopts_external_content_before_journal_clear()
     }
 }
 
-#[test]
-fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back() {
+fn prepared_conda_member(context: &OperationContext, name: &str) -> (
+    crate::packages::python_environment::prefix::UnpublishedPrefix,
+    crate::libraries::package::manifest::PackageManifest,
+) {
     use crate::libraries::package::{
         conda::{package_key, record_source},
         manifest::{
@@ -632,35 +634,13 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
         package::{ArchiveIdentifier, CondaArchiveType, DistArchiveIdentifier, DistArchiveType},
     };
     use std::{io::Write, str::FromStr};
-    let crash_root = std::env::var_os("PAKRO_TEST_PREPARING_PACKAGE_ROOT").map(PathBuf::from);
-    let owner = crash_root.is_none().then(|| tempfile::tempdir().unwrap());
-    let root = crash_root
-        .unwrap_or_else(|| owner.as_ref().unwrap().path().to_owned())
-        .canonicalize()
-        .unwrap();
-    let project = make_project(&root, "project", true);
-    let context = context(&root, false);
-    let observed = observe(&project);
-    let identity = ProjectIdentity::from_observation(&observed).unwrap();
-    let repository = ProjectRepository::open_writer(&context).unwrap();
-    let expected = crate::libraries::project::state::ExpectedProjectState::from_model(
-        repository.model(),
-        identity,
-    );
-    let writer = repository.writer().unwrap();
-    let lock = super::super::commit::open_project_lock(&writer, &identity).unwrap();
-    let guard = writer
-        .control(ControlLimits::default())
-        .unwrap()
-        .acquire_project(&lock)
-        .unwrap();
     let archive = b"owned Conda fixture archive";
     let digest = pakro_store::Digest::from_sha256_bytes(archive);
     let pakro_store::Digest::Sha256(hash) = digest else {
         unreachable!()
     };
     let mut record = PackageRecord::new(
-        PackageName::from_str("demo").unwrap(),
+        PackageName::from_str(name).unwrap(),
         Version::from_str("1.0").unwrap(),
         "build_0".into(),
     );
@@ -671,13 +651,13 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
         package_record: record,
         identifier: DistArchiveIdentifier::new(
             ArchiveIdentifier {
-                name: "demo".into(),
+                name: name.into(),
                 version: "1.0".into(),
                 build_string: "build_0".into(),
             },
             DistArchiveType::Conda(CondaArchiveType::Conda),
         ),
-        url: "https://example.invalid/noarch/demo-1.0-build_0.conda"
+        url: format!("https://example.invalid/noarch/{name}-1.0-build_0.conda")
             .parse()
             .unwrap(),
         channel: Some("https://example.invalid/".into()),
@@ -685,7 +665,7 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
     let key = package_key(&record, std::slice::from_ref(&record)).unwrap();
     let facts = PackageFacts {
         key,
-        name: "demo".into(),
+        name: name.into(),
         version: "1.0".into(),
         artifact: digest.to_string(),
         source: record_source(&record).unwrap(),
@@ -730,7 +710,38 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
             inventory: observe_tree_inventory(&prefix, PrefixInventoryLimits::default()).unwrap(),
         },
     };
+    (prefix, manifest)
+}
+
+#[test]
+fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back() {
+    let crash_root = std::env::var_os("PAKRO_TEST_PREPARING_PACKAGE_ROOT").map(PathBuf::from);
+    let owner = crash_root.is_none().then(|| tempfile::tempdir().unwrap());
+    let root = crash_root
+        .unwrap_or_else(|| owner.as_ref().unwrap().path().to_owned())
+        .canonicalize()
+        .unwrap();
+    let project = make_project(&root, "project", true);
+    let context = context(&root, false);
+    let observed = fixed_lock_install_observed(&project);
+    let identity = ProjectIdentity::from_observation(&observed).unwrap();
+    let repository = ProjectRepository::open_writer(&context).unwrap();
+    let expected = crate::libraries::project::state::ExpectedProjectState::from_model(
+        repository.model(),
+        identity,
+    );
+    let writer = repository.writer().unwrap();
+    let lock = super::super::commit::open_project_lock(&writer, &identity).unwrap();
+    let guard = writer
+        .control(ControlLimits::default())
+        .unwrap()
+        .acquire_project(&lock)
+        .unwrap();
+    let (mut prefix, manifest) = prepared_conda_member(&context, "demo");
+    let key = manifest.key();
     let allocation = prefix.final_path().to_owned();
+    let session = ProjectLockSession::acquire(&project.join("pakro.lock"), MAX_LOCK, context.policy().deadline).unwrap();
+    fs::write(project.join("pakro.lock"), NEW).unwrap();
     prepare_package_publication(
         &context,
         &observed,
@@ -739,12 +750,14 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
         &lock,
         &guard,
         Uuid::now_v7(),
-        &project.join("pakro.lock"),
+        &session,
         &mut [(&mut prefix, &manifest)],
         &[],
         None,
+        None,
     )
     .unwrap();
+    drop(session);
     if std::env::var_os("PAKRO_TEST_PREPARING_PACKAGE_ROOT").is_some() {
         std::process::exit(86);
     }
@@ -776,7 +789,7 @@ fn preparing_conda_group_is_owned_by_the_original_p2_journal_and_not_rolled_back
     );
     fs::write(project.join("pakro.toml"), "[tools]\npython='3.13.16'\n").unwrap();
     assert!(recover_project_lock(&context, &observe(&project)).unwrap());
-    assert_eq!(fs::read(project.join("pakro.lock")).unwrap(), OLD);
+    assert_eq!(fs::read(project.join("pakro.lock")).unwrap(), NEW);
     assert!(allocation.exists());
     assert!(pending_protections(&context).unwrap().is_empty());
     let acquired = crate::libraries::package::lease::acquire_package(&context, key)
@@ -822,13 +835,79 @@ fn preparing_conda_journal_survives_process_exit_and_resumes_original_owner() {
             .unwrap()
             .is_some()
     );
-    assert_eq!(fs::read(project.join("pakro.lock")).unwrap(), OLD);
+    assert_eq!(fs::read(project.join("pakro.lock")).unwrap(), NEW);
 }
 
 fn fixed_lock_install_observed(project: &Path) -> ObservedProjectInputs {
     observe(project)
         .with_fixed_project_lock(&project.join("pakro.lock"))
         .unwrap()
+}
+
+#[test]
+fn preparing_groups_reuse_opposite_winners_and_finish_partial_duplicate_cleanup() {
+    use crate::libraries::package::{conda::PreparedCondaPackage, lease::acquire_package};
+    for cleanup in ["untouched", "missing-file", "missing-root", "unknown-file"] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let context = context(&root, false);
+        let a = make_project(&root, "a", true);
+        let b = make_project(&root, "b", true);
+        let oa = fixed_lock_install_observed(&a);
+        let ob = fixed_lock_install_observed(&b);
+        let ia = ProjectIdentity::from_observation(&oa).unwrap();
+        let ib = ProjectIdentity::from_observation(&ob).unwrap();
+        let repository = ProjectRepository::open_writer(&context).unwrap();
+        let sa = crate::libraries::project::state::ExpectedProjectState::from_model(repository.model(), ia);
+        let sb = crate::libraries::project::state::ExpectedProjectState::from_model(repository.model(), ib);
+        let writer = repository.writer().unwrap();
+        let la = super::super::commit::open_project_lock(&writer, &ia).unwrap();
+        let lb = super::super::commit::open_project_lock(&writer, &ib).unwrap();
+        let ga = writer.control(ControlLimits::default()).unwrap().acquire_project(&la).unwrap();
+        let gb = writer.control(ControlLimits::default()).unwrap().acquire_project(&lb).unwrap();
+        let da = ProjectLockSession::acquire(&a.join("pakro.lock"), MAX_LOCK, context.policy().deadline).unwrap();
+        let db = ProjectLockSession::acquire(&b.join("pakro.lock"), MAX_LOCK, context.policy().deadline).unwrap();
+        let (mut xa, mx) = prepared_conda_member(&context, "x");
+        let (mut ya, mya) = prepared_conda_member(&context, "y");
+        let (mut xb, mxb) = prepared_conda_member(&context, "x");
+        let (mut yb, my) = prepared_conda_member(&context, "y");
+        let unused_x = xb.final_path().to_owned();
+        let unused_y = ya.final_path().to_owned();
+        let pa = prepare_package_publication(&context, &oa, &sa, &writer, &la, &ga,
+            Uuid::now_v7(), &da, &mut [(&mut xa, &mx), (&mut ya, &mya)], &[], None, None).unwrap();
+        let pb = prepare_package_publication(&context, &ob, &sb, &writer, &lb, &gb,
+            Uuid::now_v7(), &db, &mut [(&mut xb, &mxb), (&mut yb, &my)], &[], None, None).unwrap();
+        let x = PreparedCondaPackage { prefix: xa, manifest: mx.clone() }.publish().unwrap();
+        let y = PreparedCondaPackage { prefix: yb, manifest: my.clone() }.publish().unwrap();
+        assert!(PreparedCondaPackage { prefix: ya, manifest: mya }.publish().err().unwrap()
+            .is::<crate::packages::python_environment::prefix::SharedPublicationConflict>());
+        assert!(PreparedCondaPackage { prefix: xb, manifest: mxb }.publish().err().unwrap()
+            .is::<crate::packages::python_environment::prefix::SharedPublicationConflict>());
+        drop((x, y));
+        if cleanup == "missing-file" || cleanup == "missing-root" {
+            fs::remove_file(unused_y.join("conda-archive")).unwrap();
+        }
+        if cleanup == "missing-root" {
+            fs::remove_file(unused_y.join(crate::libraries::package::manifest::PACKAGE_FACTS_FILE)).unwrap();
+            fs::remove_dir(&unused_y).unwrap();
+        }
+        if cleanup == "unknown-file" {
+            fs::write(unused_y.join("unknown"), b"keep me").unwrap();
+            assert!(pa.resume(&context).is_err());
+            assert_eq!(fs::read(unused_y.join("unknown")).unwrap(), b"keep me");
+            fs::remove_file(unused_y.join("unknown")).unwrap();
+        }
+        pa.resume(&context).unwrap();
+        pa.complete().unwrap();
+        pb.resume(&context).unwrap();
+        pb.complete().unwrap();
+        assert!(!unused_x.exists() && !unused_y.exists());
+        for expected in [&mx, &my] {
+            let actual = acquire_package(&context, expected.key()).unwrap().unwrap();
+            assert_eq!(serde_json::to_vec(actual.manifest()).unwrap(), serde_json::to_vec(expected).unwrap());
+        }
+        assert!(pending_protections(&context).unwrap().is_empty());
+    }
 }
 fn fixed_lock_install_apply(
     context: &OperationContext,

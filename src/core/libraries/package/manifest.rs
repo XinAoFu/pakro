@@ -156,7 +156,7 @@ pub(crate) struct LayoutManifest {
 impl LayoutManifest {
     pub(crate) fn validate_metadata(&self) -> Result<()> {
         self.storage.validate()?;
-        ensure!(!self.activation || (self.recipe == 6 && self.storage.inventory.contains_file(std::path::Path::new("bootstrap/.pakro-conda-activation.json"))),
+        ensure!(!self.activation || (matches!(self.recipe, 6 | 7) && self.storage.inventory.contains_file(std::path::Path::new("bootstrap/.pakro-conda-activation.json"))),
             "Conda activation plan is absent from the layout inventory");
         super::layouts::projection::validate_metadata(self.recipe, self.projection.as_ref())?;
         ensure!(

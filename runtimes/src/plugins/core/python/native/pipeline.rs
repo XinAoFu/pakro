@@ -4,6 +4,7 @@
 use eyre::{ContextCompat, Result, bail, ensure};
 use pakro_index::artifact::SourceArtifact;
 use pakro_store::Digest;
+use sha2::{Digest as _, Sha256};
 
 use super::{
     RuntimeArchiveTarget, RuntimeDistribution, RuntimeFlavor, RuntimePlatform, RuntimeRelease,
@@ -25,9 +26,11 @@ fn locked_filename(locator: &str) -> Result<String> {
         .into_owned())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct RuntimeInstallPlan {
-    source: SourceArtifact,
+    filename: String,
+    url: url::Url,
+    verified_source: Option<SourceArtifact>,
     distribution: RuntimeDistribution,
     target: RuntimeArchiveTarget,
     flavor: RuntimeFlavor,
@@ -39,6 +42,20 @@ pub(crate) struct RuntimeInstallPlan {
     source_build: Option<crate::libraries::language::source::SourcePythonBuildInput>,
     conda: Option<rattler_conda_types::RepoDataRecord>,
     conda_channel: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for RuntimeInstallPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeInstallPlan")
+            .field("filename", &self.filename)
+            .field("distribution", &self.distribution)
+            .field("target", &self.target)
+            .field("flavor", &self.flavor)
+            .field("expected_python_version", &self.expected_python_version)
+            .field("implementation", &self.implementation)
+            .field("implementation_version", &self.implementation_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RuntimeInstallPlan {
@@ -62,19 +79,25 @@ impl RuntimeInstallPlan {
         } else {
             1
         };
+        let input = match self.conda_channel {
+            Some(channel) => LanguageInput::CondaArtifact {
+                artifact: ArtifactId::new(
+                    self.verified_source
+                        .as_ref()
+                        .context("Conda Python source artifact is missing")?
+                        .digest(),
+                ),
+                channel,
+            },
+            None => LanguageInput::Release(Sha256::digest(self.filename.as_bytes()).into()),
+        };
         Ok(LanguageKey::new(
             LanguageIdentityInput {
                 implementation,
                 distribution: &distribution,
                 exact_version: language,
                 target: &target,
-                input: match self.conda_channel {
-                    Some(channel) => LanguageInput::CondaArtifact {
-                        artifact: ArtifactId::new(self.source.digest()),
-                        channel,
-                    },
-                    None => LanguageInput::Artifact(ArtifactId::new(self.source.digest())),
-                },
+                input,
                 recipe,
             },
             limits,
@@ -113,7 +136,7 @@ impl RuntimeInstallPlan {
         };
         let distribution = match self.distribution {
             RuntimeDistribution::Pbs => {
-                let (_, build, _, _) = super::pbs_filename(self.source.filename())?
+                let (_, build, _, _) = super::pbs_filename(&self.filename)?
                     .context("shared PBS identity requires a validated distribution build")?;
                 format!("pbs-{build}")
             }
@@ -165,19 +188,12 @@ impl RuntimeInstallPlan {
 
     pub(in crate::plugins::core::python) fn from_release(release: &RuntimeRelease) -> Self {
         let key = release.key();
-        // RuntimeRelease fields are private and are produced by the validated
-        // native parsers. This projection fixes the declared filename/digest
-        // into a fresh H0 source without another lookup or source selection.
-        let source = SourceArtifact::new(
-            &key.filename,
-            release.source().url().as_str(),
-            release.digest(),
-        )
-        .expect("validated RuntimeRelease source");
         let (major, minor, _) = super::version_parts(&key.python_version)
             .expect("validated RuntimeRelease language version");
         Self {
-            source,
+            filename: key.filename.clone(),
+            url: release.url().clone(),
+            verified_source: None,
             distribution: key.distribution,
             target: key.target.clone(),
             flavor: key.flavor,
@@ -218,28 +234,12 @@ impl RuntimeInstallPlan {
         flavor: RuntimeFlavor,
         info: &PlatformInfo,
     ) -> Result<Self> {
-        let checksum = info
-            .checksum
-            .as_deref()
-            .context("locked Python runtime has no expected checksum")?;
-        ensure!(
-            !checksum.starts_with("blake3:"),
-            "legacy blake3 Python runtime lock requires explicit migration to SHA256/SHA512"
-        );
-        let (algorithm, hex) = checksum
-            .split_once(':')
-            .context("invalid locked Python runtime checksum")?;
-        ensure!(
-            matches!(algorithm, "sha256" | "sha512"),
-            "locked Python runtime requires SHA256 or SHA512"
-        );
-        let digest = format!("{algorithm}-{hex}")
-            .parse::<Digest>()
-            .map_err(|_| eyre::eyre!("invalid locked Python runtime checksum"))?;
         let locator = info
             .url
             .as_deref()
             .context("locked Python runtime has no exact artifact URL")?;
+        let url = url::Url::parse(locator)
+            .map_err(|_| eyre::eyre!("invalid locked Python runtime locator"))?;
         let filename = locked_filename(locator)?;
         let (
             distribution,
@@ -341,9 +341,10 @@ impl RuntimeInstallPlan {
                 version,
             )
         };
-        let source = SourceArtifact::new(filename, locator, digest)?;
         Ok(Self {
-            source,
+            filename,
+            url,
+            verified_source: None,
             distribution,
             target: target.clone(),
             flavor,
@@ -360,18 +361,27 @@ impl RuntimeInstallPlan {
 
     pub(crate) fn from_source(input: &crate::libraries::language::source::SourcePythonBuildInput) -> Result<Self> {
         let (major, minor, _) = super::version_parts(&input.version)?;
-        Ok(Self { source: input.source.clone(), distribution: RuntimeDistribution::CpythonSource,
-            target: input.target.clone(), flavor: RuntimeFlavor::InstallOnly,
-            expected_python_version: Some(input.version.clone()), language_major: major, language_minor: minor,
-            implementation: PythonImplementation::CPython, implementation_version: input.version.clone(),
-            source_build: Some(input.clone()), conda: None, conda_channel: None })
+        Ok(Self {
+            filename: input.source.filename().to_owned(),
+            url: input.source.url().clone(),
+            verified_source: Some(input.source.clone()),
+            distribution: RuntimeDistribution::CpythonSource,
+            target: input.target.clone(),
+            flavor: RuntimeFlavor::InstallOnly,
+            expected_python_version: Some(input.version.clone()),
+            language_major: major,
+            language_minor: minor,
+            implementation: PythonImplementation::CPython,
+            implementation_version: input.version.clone(),
+            source_build: Some(input.clone()),
+            conda: None,
+            conda_channel: None,
+        })
     }
 
     /// A Conda Python package is an independent language input; its package
     /// digest fixes the actual Python payload across projects.
     pub(crate) fn from_conda_record(record: &rattler_conda_types::RepoDataRecord) -> Result<Self> {
-        use sha2::{Digest as _, Sha256};
-
         ensure!(
             record.package_record.name.as_normalized() == "python",
             "Conda language record is not Python"
@@ -408,7 +418,9 @@ impl RuntimeInstallPlan {
         let source =
             SourceArtifact::new(record.identifier.to_string(), record.url.as_str(), digest)?;
         Ok(Self {
-            source,
+            filename: source.filename().to_owned(),
+            url: source.url().clone(),
+            verified_source: Some(source),
             distribution: RuntimeDistribution::Conda,
             target: RuntimeArchiveTarget::new(arch, platform)?,
             flavor: RuntimeFlavor::InstallOnly,
@@ -427,27 +439,40 @@ impl RuntimeInstallPlan {
 
     pub(crate) fn source_build(&self) -> Option<&crate::libraries::language::source::SourcePythonBuildInput> { self.source_build.as_ref() }
 
-    pub(crate) fn source(&self) -> &SourceArtifact {
-        &self.source
+    pub(crate) fn filename(&self) -> &str {
+        &self.filename
     }
+
+    pub(crate) fn url(&self) -> &url::Url {
+        &self.url
+    }
+
+    pub(crate) fn verified_source(&self) -> Option<&SourceArtifact> {
+        self.verified_source.as_ref()
+    }
+
+    pub(crate) fn source_digest(&self) -> Option<Digest> {
+        self.verified_source.as_ref().map(SourceArtifact::digest)
+    }
+
     /// Check the same logical official source, accepting equivalent path
     /// encodings without admitting a different publisher, build or filename.
     /// Transport mirror rewriting does not change this canonical identity.
     pub(crate) fn validate_source_locator(&self, locator: &str) -> Result<()> {
         let build = match self.distribution {
             RuntimeDistribution::Pbs => {
-                super::pbs_filename(self.source.filename())?
+                super::pbs_filename(&self.filename)?
                     .context("shared PBS source requires a validated distribution build")?
                     .1
             }
             RuntimeDistribution::PyPy => String::new(),
             RuntimeDistribution::CpythonSource => self.expected_python_version.clone().context("source CPython version is missing")?,
             RuntimeDistribution::Conda => {
-                ensure!(url::Url::parse(locator)? == *self.source.url(), "Conda Python source differs from its fixed package record");
+                ensure!(url::Url::parse(locator)? == self.url, "Conda Python source differs from its fixed package record");
                 return Ok(());
             }
         };
-        super::validate_locator(self.source.filename(), locator, self.distribution, &build)
+        super::validate_locator(&self.filename, locator, self.distribution, &build)
     }
     pub(crate) fn distribution(&self) -> RuntimeDistribution {
         self.distribution
@@ -563,8 +588,8 @@ fn archive_priority(release: &RuntimeRelease) -> Result<u8> {
     Ok(match release.key().flavor {
         RuntimeFlavor::InstallOnlyStripped | RuntimeFlavor::FreeThreadedInstallOnlyStripped => 0,
         RuntimeFlavor::InstallOnly | RuntimeFlavor::FreeThreadedInstallOnly => 1,
-        RuntimeFlavor::PyPy if release.source().filename().ends_with(".tar.gz") => 0,
-        RuntimeFlavor::PyPy if release.source().filename().ends_with(".tar.bz2") => 1,
+        RuntimeFlavor::PyPy if release.filename().ends_with(".tar.gz") => 0,
+        RuntimeFlavor::PyPy if release.filename().ends_with(".tar.bz2") => 1,
         _ => bail!("runtime archive compression is unsupported"),
     })
 }
@@ -676,7 +701,7 @@ pub(in crate::plugins::core::python) fn choose_unique_release<'a>(
                     release.key().distribution_version,
                     release.release_date().unwrap_or("unknown date"),
                     release.key().python_version,
-                    release.source().filename()
+                    release.filename()
                 )
             })
             .collect();
@@ -718,9 +743,7 @@ pub(in crate::plugins::core::python) fn choose_unique_release<'a>(
 mod tests {
     use super::super::{RuntimePlatform, parse_pbs_releases, parse_pypy_releases};
     use super::*;
-    use pakro_store::Digest;
     use serde_json::{Value, json};
-    use std::collections::BTreeMap;
 
     include!("fixtures.rs");
 
@@ -733,7 +756,6 @@ mod tests {
             &serde_json::from_str::<Value>(PBS_FIXTURE).unwrap(),
             &target(),
             RuntimeFlavor::InstallOnly,
-            &BTreeMap::new(),
         )
         .unwrap()
     }
@@ -741,16 +763,14 @@ mod tests {
     fn pypy() -> Vec<RuntimeRelease> {
         parse_pypy_releases(
             &serde_json::from_str::<Value>(PYPY_FIXTURE).unwrap(),
-            PYPY_CHECKSUMS,
             &target(),
         )
         .unwrap()
     }
 
-    fn locked(source: &SourceArtifact) -> PlatformInfo {
+    fn locked(release: &RuntimeRelease) -> PlatformInfo {
         PlatformInfo {
-            url: Some(source.url().to_string()),
-            checksum: Some(source.digest().to_string().replacen('-', ":", 1)),
+            url: Some(release.url().to_string()),
             ..Default::default()
         }
     }
@@ -798,8 +818,8 @@ mod tests {
                 plan.implementation_version,
                 release.key().implementation_version
             );
-            assert_eq!(plan.source().filename(), release.source().filename());
-            assert_eq!(plan.source().digest(), release.digest());
+            assert_eq!(plan.filename(), release.filename());
+            assert_eq!(plan.url(), release.url());
             assert_eq!(plan.distribution(), release.key().distribution);
             assert_eq!(plan.target(), &release.key().target);
             assert_eq!(plan.flavor(), release.key().flavor);
@@ -851,7 +871,7 @@ mod tests {
             "pypy3.12-8.0.1",
             &target(),
             RuntimeFlavor::PyPy,
-            &locked(releases[0].source()),
+            &locked(&releases[0]),
         )
         .unwrap();
         assert!(plan.language_key(false).is_err());
@@ -873,63 +893,31 @@ mod tests {
     }
 
     #[test]
-    fn r06_native_provenance_preflight_rejects_disabled_locked_verification() {
-        use crate::plugins::core::python::PythonPlugin;
-        let backend = PythonPlugin::new();
-        let mut tv = crate::backend::static_helpers::test_tool_version(&backend, "3.15.0", &[]);
-        let plan = RuntimeInstallPlan::from_release(&pbs()[0]);
-        let mut info = locked(plan.source());
-        info.provenance = Some(crate::lockfile::ProvenanceType::GithubAttestations);
-        tv.lock_platforms.insert("fixture".into(), info);
-        let mut settings = crate::config::Settings::default();
-        settings.python.github_attestations = Some(false);
-        assert!(
-            PythonPlugin::native_provenance_preflight(&plan, &tv, "fixture", &settings).is_err(),
-            "an existing payload must not bypass a locked provenance setting refusal"
-        );
-    }
-
-    #[test]
-    fn r06_native_provenance_preflight_rejects_unsupported_pypy_proof() {
-        use crate::plugins::core::python::PythonPlugin;
-        let backend = PythonPlugin::new();
-        let mut tv =
-            crate::backend::static_helpers::test_tool_version(&backend, "pypy3.12-8.0.1", &[]);
-        let plan = RuntimeInstallPlan::from_release(&pypy()[0]);
-        let mut info = locked(plan.source());
-        info.provenance = Some(crate::lockfile::ProvenanceType::GithubAttestations);
-        tv.lock_platforms.insert("fixture".into(), info);
-        assert!(
-            PythonPlugin::native_provenance_preflight(
-                &plan,
-                &tv,
-                "fixture",
-                &crate::config::Settings::default()
-            )
-            .is_err(),
-            "PyPy cannot acquire an unsupported proof through Ready reuse"
-        );
-    }
-
-    #[test]
-    fn locked_pbs_replays_sha256_and_sha512_without_catalog() {
+    fn locked_pbs_replays_from_url_only_with_same_language_key() {
         let releases = pbs();
-        for digest in [releases[0].digest(), Digest::from_sha512_bytes(b"fixture")] {
-            let mut info = locked(releases[0].source());
-            info.checksum = Some(digest.to_string().replacen('-', ":", 1));
-            let plan = RuntimeInstallPlan::from_locked(
-                "3.15.0",
-                &target(),
-                RuntimeFlavor::InstallOnly,
-                &info,
-            )
-            .unwrap();
-            assert_eq!(plan.expected_python_version.as_deref(), Some("3.15.0"));
-            assert_eq!((plan.language_major, plan.language_minor), (3, 15));
-            assert_eq!(plan.implementation, PythonImplementation::CPython);
-            assert_eq!(plan.implementation_version, "3.15.0");
-            assert_eq!(plan.source().digest(), digest);
-        }
+        let discovered = RuntimeInstallPlan::from_release(&releases[0]);
+        let info = locked(&releases[0]);
+        assert!(info.checksum.is_none());
+        assert!(info.provenance.is_none());
+        let replayed = RuntimeInstallPlan::from_locked(
+            "3.15.0",
+            &target(),
+            RuntimeFlavor::InstallOnly,
+            &info,
+        )
+        .unwrap();
+        assert_eq!(replayed.expected_python_version.as_deref(), Some("3.15.0"));
+        assert_eq!((replayed.language_major, replayed.language_minor), (3, 15));
+        assert_eq!(replayed.implementation, PythonImplementation::CPython);
+        assert_eq!(replayed.implementation_version, "3.15.0");
+        assert_eq!(
+            replayed.language_key(false).unwrap(),
+            discovered.language_key(false).unwrap()
+        );
+        assert_eq!(
+            replayed.language_key(true).unwrap(),
+            discovered.language_key(true).unwrap()
+        );
     }
 
     #[test]
@@ -939,7 +927,7 @@ mod tests {
             "pypy3.12-8.0.1",
             &target(),
             RuntimeFlavor::PyPy,
-            &locked(releases[0].source()),
+            &locked(&releases[0]),
         )
         .unwrap();
         assert_eq!(plan.expected_python_version, None);
@@ -957,37 +945,9 @@ mod tests {
     }
 
     #[test]
-    fn locked_missing_legacy_or_bad_hash_never_becomes_a_new_download_expectation() {
-        let releases = pbs();
-        for checksum in [
-            None,
-            Some("blake3:old-lock".into()),
-            Some("sha256:wrong".into()),
-            Some("md5:bad".into()),
-        ] {
-            let mut info = locked(releases[0].source());
-            info.checksum = checksum;
-            let error = RuntimeInstallPlan::from_locked(
-                "3.15.0",
-                &target(),
-                RuntimeFlavor::InstallOnly,
-                &info,
-            )
-            .unwrap_err();
-            if info
-                .checksum
-                .as_deref()
-                .is_some_and(|value| value.starts_with("blake3:"))
-            {
-                assert!(error.to_string().contains("migration"), "{error}");
-            }
-        }
-    }
-
-    #[test]
     fn locked_source_request_target_and_flavor_must_all_agree() {
         let releases = pbs();
-        let info = locked(releases[0].source());
+        let info = locked(&releases[0]);
         assert!(
             RuntimeInstallPlan::from_locked("3.14.0", &target(), RuntimeFlavor::InstallOnly, &info)
                 .is_err()
@@ -1026,7 +986,7 @@ mod tests {
             "https://secret:password@github.com/not-an-artifact",
             "https://github.com/not-an-artifact?token=hidden",
         ] {
-            let mut info = locked(releases[0].source());
+            let mut info = locked(&releases[0]);
             info.url = Some(url.into());
             let error = RuntimeInstallPlan::from_locked(
                 "3.15.0",
@@ -1051,7 +1011,7 @@ mod tests {
                 asset[field] = json!(asset[field].as_str().unwrap().replace("20261013", date));
             }
         }
-        parse_pbs_releases(&raw, &target(), flavor, &BTreeMap::new()).unwrap()
+        parse_pbs_releases(&raw, &target(), flavor).unwrap()
     }
 
     #[test]
@@ -1116,28 +1076,6 @@ mod tests {
     }
 
     #[test]
-    fn equal_priority_artifact_conflicts_are_errors_in_both_orders() {
-        let mut one = pbs();
-        let mut raw: Value = serde_json::from_str(PBS_FIXTURE).unwrap();
-        for asset in raw[0]["assets"].as_array_mut().unwrap() {
-            asset["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
-        }
-        one.extend(
-            parse_pbs_releases(
-                &raw,
-                &target(),
-                RuntimeFlavor::InstallOnly,
-                &BTreeMap::new(),
-            )
-            .unwrap(),
-        );
-        for _ in 0..2 {
-            assert!(choose_release(&one, "3.15.0").is_err());
-            one.reverse();
-        }
-    }
-
-    #[test]
     fn explicit_unstable_pypy_survives_and_compression_preference_is_deterministic() {
         let mut raw: Value = serde_json::from_str(PYPY_FIXTURE).unwrap();
         raw[0]["stable"] = json!(false);
@@ -1146,14 +1084,10 @@ mod tests {
             file[field] = json!(file[field].as_str().unwrap().replace(".tar.gz", ".tar.bz2"));
         }
         raw[0]["files"].as_array_mut().unwrap().insert(0, file);
-        let html = format!(
-            "{PYPY_CHECKSUMS}<pre>{}  pypy3.12-v8.0.1-macos_arm64.tar.bz2</pre>",
-            "a".repeat(64)
-        );
-        let mut releases = parse_pypy_releases(&raw, &html, &target()).unwrap();
+        let mut releases = parse_pypy_releases(&raw, &target()).unwrap();
         for _ in 0..2 {
             let selected = choose_release(&releases, "pypy3.12-8.0.1").unwrap();
-            assert!(selected.source().filename().ends_with(".tar.gz"));
+            assert!(selected.filename().ends_with(".tar.gz"));
             assert_eq!(selected.upstream_stable(), Some(false));
             releases.reverse();
         }
@@ -1237,9 +1171,7 @@ mod tests {
             }
         }
         let target = RuntimeArchiveTarget::new("aarch64", platform).unwrap();
-        let releases =
-            parse_pbs_releases(&raw, &target, RuntimeFlavor::InstallOnly, &BTreeMap::new())
-                .unwrap();
+        let releases = parse_pbs_releases(&raw, &target, RuntimeFlavor::InstallOnly).unwrap();
         RuntimeInstallPlan::from_release(&releases[0])
     }
 

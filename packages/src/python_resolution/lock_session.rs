@@ -128,6 +128,10 @@ impl BoundPythonLock {
         self.model.as_ref()
     }
 
+    pub(crate) fn document_session(&self) -> &ProjectLockSession {
+        &self.session
+    }
+
     pub(crate) fn recheck(&self) -> Result<()> {
         match &self.origin {
             LockOrigin::Acquired(image) => self.session.recheck(image),

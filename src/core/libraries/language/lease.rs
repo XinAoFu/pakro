@@ -31,16 +31,16 @@ pub(super) fn matches_source_pin_facts(
     let expected = crate::plugins::core::python::pinned_shared_language_spec(
         request, pin, spec.patch_sysconfig(), settings,
     )?;
-    let wanted = expected.plan().source();
-    let actual = spec.plan().source();
     if expected.key() != spec.key()
-        || wanted.filename() != actual.filename()
-        || wanted.digest() != actual.digest()
+        || expected.plan().filename() != spec.plan().filename()
+        || expected.plan().source_digest() != spec.plan().source_digest()
         || pin.source_python.as_ref() != source_build
     {
         return Ok(false);
     }
-    expected.plan().validate_source_locator(actual.url().as_str())?;
+    expected
+        .plan()
+        .validate_source_locator(spec.plan().url().as_str())?;
     Ok(true)
 }
 
@@ -485,7 +485,7 @@ impl LanguageLease {
     /// This does not revalidate contents or grant acquisition/publication rights;
     /// callers keep the existing complete lease checks at their IO boundaries.
     pub(crate) fn source_pin(&self) -> Result<crate::lockfile::PlatformInfo> {
-        let source = self.inner.spec.plan().source();
+        let plan = self.inner.spec.plan();
         Ok(crate::lockfile::PlatformInfo {
             install: self
                 .inner
@@ -495,8 +495,10 @@ impl LanguageLease {
                 .map(|_| "source".into())
                 .or_else(|| self.inner.manifest.conda.as_ref().map(|_| "conda".into())),
             source_python: self.inner.manifest.source_build.clone(),
-            url: Some(source.url().to_string()),
-            checksum: Some(source.digest().to_string().replacen('-', ":", 1)),
+            url: Some(plan.url().to_string()),
+            checksum: plan
+                .source_digest()
+                .map(|digest| digest.to_string().replacen('-', ":", 1)),
             ..Default::default()
         })
     }
@@ -536,7 +538,7 @@ impl LanguageLease {
         match descriptor.implementation {
             crate::python_runtime::PythonImplementation::CPython => {
                 let (version, build, _, _) = crate::plugins::core::python::native::pbs_filename(
-                    self.inner.spec.plan().source().filename(),
+                    self.inner.spec.plan().filename(),
                 )?
                 .context("protected CPython source lacks its exact PBS identity")?;
                 ensure!(

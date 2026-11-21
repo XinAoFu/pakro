@@ -114,6 +114,23 @@ fn existing_directory_file_and_symlink_are_never_adopted_or_overwritten() {
 }
 
 #[test]
+fn script_output_root_replacement_cannot_change_external_directory_permissions() {
+    let fixture = Fixture::new();
+    let mut prefix = fixture.allocate();
+    let original = fixture.parent.join("original-output");
+    let external = fixture.parent.join("external-script-target");
+    fs::create_dir(&external).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o555)).unwrap();
+    fs::rename(prefix.final_path(), &original).unwrap();
+    symlink(&external, prefix.final_path()).unwrap();
+    assert!(prefix.record_script_output(true).is_err());
+    assert_eq!(mode(&external), 0o555);
+    fs::remove_file(prefix.final_path()).unwrap();
+    fs::rename(original, prefix.final_path()).unwrap();
+    fs::set_permissions(external, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
 fn non_ascii_environment_root_and_wrong_uid_fail_without_creating_a_store() {
     let fixture = Fixture::new();
     let unicode = fixture.parent.join("中文环境根");

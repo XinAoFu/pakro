@@ -92,15 +92,8 @@ impl RecoveryFixture {
         );
         drop(prepare(&spec, &context, &archive).await.unwrap());
         let cache = context.requested_cache_root().join("python/native-v1");
-        let mut artifact = spool_verified_reader(
-            archive.as_slice(),
-            spec.plan().source().filename(),
-            spec.plan().source().digest(),
-            1024 * 1024,
-            &cache,
-        )
-        .unwrap();
-        publish_verified_artifact(&mut artifact, &cache, 1024 * 1024).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join(spec.plan().filename()), &archive).unwrap();
         let target = LanguageRepository::open_readonly(&context)
             .unwrap()
             .enumerate_published()
@@ -858,9 +851,8 @@ async fn f1_recovery_missing_or_corrupt_archive_is_refused_without_download() {
         let cache = fixture
             .context
             .requested_cache_root()
-            .join("python/native-v1/artifacts")
-            .join(fixture.spec.plan().source().digest().to_string())
-            .join(fixture.spec.plan().source().filename());
+            .join("python/native-v1")
+            .join(fixture.spec.plan().filename());
         if missing {
             fs::remove_file(cache).unwrap();
         } else {
@@ -1048,39 +1040,25 @@ async fn stage_real_bytecode_recovery() {
     })
     .unwrap();
     let filename = "cpython-3.11.17+20261013-aarch64-apple-darwin-install_only.tar.gz";
-    let digest: pakro_store::Digest =
-        "sha256-d81d757a9785850393cd695a9a686c765a6370fbdc83738589ef2ecd3e5c44b3"
-            .parse()
-            .unwrap();
     let plan = RuntimeInstallPlan::from_locked("3.11.17", &RuntimeArchiveTarget::new("aarch64", RuntimePlatform::Macos).unwrap(),
-        RuntimeFlavor::InstallOnly, &PlatformInfo { url: Some(format!("https://github.com/astral-sh/python-build-standalone/releases/download/20261013/{filename}")),
-            checksum: Some(digest.to_string().replacen('-', ":", 1)), ..Default::default() }).unwrap();
+        RuntimeFlavor::InstallOnly, &PlatformInfo { url: Some(format!("https://github.com/astral-sh/python-build-standalone/releases/download/20261013/{filename}")), ..Default::default() }).unwrap();
     let spec = LanguageInstallSpec::from_plan(&plan, true).unwrap();
-    assert_eq!(
-        spec.key().filename(),
-        "language-670a04e9cf8e3636a5fd4a9fcfcd15e2d2153f1b1acb7be6e0ebd66e9018244e"
-    );
     let native_cache = context.requested_cache_root().join("python/native-v1");
+    fs::create_dir_all(&native_cache).unwrap();
+    fs::copy(&source, native_cache.join(filename)).unwrap();
     let lease = prepare_language(&spec, &context, || async {
-        let mut artifact = spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             fs::File::open(&source)?,
             filename,
-            digest,
             MAX_ARCHIVE_BYTES,
             &native_cache,
-        )?;
-        publish_verified_artifact(&mut artifact, &native_cache, MAX_ARCHIVE_BYTES)?;
-        Ok(artifact)
+        )
     })
     .await
     .unwrap();
     println!("RECOVERY_STAGED_PYTHON={}", lease.entrypoint().display());
     println!(
         "RECOVERY_STAGED_ARCHIVE={}",
-        native_cache
-            .join("artifacts")
-            .join(digest.to_string())
-            .join(filename)
-            .display()
+        native_cache.join(filename).display()
     );
 }

@@ -91,6 +91,13 @@ pub(super) fn prepare(config: &mut NativeBuildConfig) -> Result<Vec<NativeProgra
             && metadata.mode() & 0o077 == 0,
         "native workspace must be an owned private directory"
     );
+    let output_owner = if let Some(path) = &mut config.unpublished_output {
+        *path = canonical(path)?;
+        let output = fs::symlink_metadata(&*path)?;
+        ensure!(output.is_dir() && output.uid() == unsafe { libc::geteuid() }
+            && output.mode() & 0o077 == 0, "native output must be an owned private directory");
+        Some((path.clone(), (output.dev(), output.ino(), output.uid())))
+    } else { None };
     ensure!(
         !config.fixed_programs.is_empty(),
         "native build needs fixed programs"
@@ -165,7 +172,8 @@ pub(super) fn prepare(config: &mut NativeBuildConfig) -> Result<Vec<NativeProgra
             !config
                 .fixed_programs
                 .iter()
-                .any(|program| program.starts_with(&writable)),
+                .any(|program| program.starts_with(&writable)
+                    && !config.unpublished_output.as_ref().is_some_and(|root| program.starts_with(root))),
             "native fixed program is worker-writable"
         );
     }
@@ -221,7 +229,7 @@ pub(super) fn prepare(config: &mut NativeBuildConfig) -> Result<Vec<NativeProgra
     // The token binds EOF cleanup to the actual private directory handed over.
     write_private(
         &config.responses.join("owner.json"),
-        &serde_json::to_vec(&(metadata.dev(), metadata.ino(), metadata.uid()))?,
+        &serde_json::to_vec(&((metadata.dev(), metadata.ino(), metadata.uid()), output_owner))?,
     )?;
     Ok(identities)
 }
@@ -448,20 +456,23 @@ fn watcher(mut config: NativeBuildConfig, config_path: PathBuf) -> Result<()> {
 }
 
 fn cleanup_workspace(config: &NativeBuildConfig) -> Result<()> {
-    let (device, inode, uid): (u64, u64, u32) =
+    type Identity = (u64, u64, u32);
+    let (workspace, output): (Identity, Option<(PathBuf, Identity)>) =
         serde_json::from_slice(&bounded(&config.responses.join("owner.json"), 4096)?)?;
-    let actual = fs::symlink_metadata(&config.workspace)?;
-    ensure!(
-        actual.is_dir() && (actual.dev(), actual.ino(), actual.uid()) == (device, inode, uid),
-        "native cleanup workspace identity changed"
-    );
-    for entry in walkdir::WalkDir::new(&config.workspace).follow_links(false) {
-        let entry = entry?;
-        if entry.file_type().is_dir() {
-            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700))?;
+    for (root, identity) in output.into_iter().chain([(config.workspace.clone(), workspace)]) {
+        let actual = fs::symlink_metadata(&root)?;
+        ensure!(actual.is_dir() && (actual.dev(), actual.ino(), actual.uid()) == identity,
+            "native cleanup directory identity changed: {}", root.display());
+        for entry in walkdir::WalkDir::new(&root).follow_links(false) {
+            let entry = entry?;
+            if entry.file_type().is_dir() {
+                fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700))?;
+            }
         }
+        fs::remove_dir_all(&root)
+            .with_context(|| format!("native private directory cleanup failed: {}", root.display()))?;
     }
-    fs::remove_dir_all(&config.workspace).context("native private workspace cleanup failed")
+    Ok(())
 }
 
 struct Cohort {

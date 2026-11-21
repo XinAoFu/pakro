@@ -12,9 +12,7 @@ pub(super) struct DependencyGroup {
     pub(super) cyclic: bool,
 }
 
-/// This is a descriptive ordering only. It neither publishes objects nor
-/// changes the installation path's current rejection of dependency cycles.
-#[allow(dead_code)]
+/// Order fixed dependency groups for preparation and activation.
 pub(super) fn dependency_groups(records: &[RepoDataRecord]) -> Result<Vec<DependencyGroup>> {
     let mut by_name = BTreeMap::new();
     for record in records {
@@ -354,12 +352,32 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "requires public Conda metadata and a new owned input directory"]
+    async fn round4_prepare_real_printo_cycle_records() {
+        prepare_real_records(
+            "PAKRO_TEST_PRINTO_RECORDS_DIR",
+            &[("printo", "0.0.29", "pyhcf101f3_0"), ("sigmatch", "0.0.10", "pyhcf101f3_0")],
+            false,
+        ).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires public Conda metadata and a new owned input directory"]
     async fn p8_prepare_real_conda_gdal_records() {
         prepare_real_records(
             "PAKRO_TEST_CONDA_GDAL_RECORDS_DIR",
             &[("gdal", "3.13.3", "np2py313hc201c6a_5"),
               ("libgdal-core", "3.13.3", "h8348644_5"),
               ("proj", "9.9.0", "h51dee2d_0")],
+            false,
+        ).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires public Conda metadata and a new owned input directory"]
+    async fn round4_prepare_real_conda_gdk_records() {
+        prepare_real_records(
+            "PAKRO_TEST_GDK_RECORDS_DIR",
+            &[("gdk-pixbuf", "2.44.8", "h5867e2c_2")],
             false,
         ).await;
     }

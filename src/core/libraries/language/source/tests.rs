@@ -184,8 +184,13 @@ async fn p6_real_project_source_build_shared_warm_query_and_reclaim() {
     let root = owner.path().canonicalize().unwrap();
     let started = Instant::now();
     let deadline = started + Duration::from_secs(580);
-    let logs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("p6-source-cli-{}",uuid::Uuid::now_v7().simple()));
+    let logs = std::env::var_os("PAKRO_TEST_CPYTHON_EVIDENCE_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("p6-source-cli-{}",uuid::Uuid::now_v7().simple())));
     fs::create_dir_all(&logs).unwrap();
+    let metadata = fs::metadata(&root).unwrap();
+    fs::write(logs.join("owner.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "root":root,"uid":metadata.uid(),"device":metadata.dev(),"inode":metadata.ino(),
+    })).unwrap()).unwrap();
     let env = source_environment(&root);
     let alias = root.join("tool-aliases"); fs::create_dir(&alias).unwrap();
     let search = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())).collect::<Vec<_>>();

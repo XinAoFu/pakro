@@ -1,120 +1,20 @@
 pub(crate) mod native;
 
-#[cfg(unix)]
-struct NativeArtifactRead {
-    input: std::fs::File,
-    context: crate::programs::OperationContext,
-}
-#[cfg(unix)]
-impl std::io::Read for NativeArtifactRead {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        self.context
-            .checkpoint()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        let count = std::io::Read::read(&mut self.input, bytes)?;
-        self.context
-            .checkpoint()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        Ok(count)
-    }
-}
-
-#[cfg(unix)]
-fn spool_native_archive(
-    archive: &mut tempfile::NamedTempFile,
-    source: &pakro_index::artifact::SourceArtifact,
-    context: &crate::programs::OperationContext,
-) -> Result<crate::artifact_snapshot::VerifiedArtifact> {
-    use std::io::Seek;
-    use std::os::unix::fs::MetadataExt;
-    let preserve_changed_name = |archive: &mut tempfile::NamedTempFile| {
-        let matches = archive
-            .as_file()
-            .metadata()
-            .ok()
-            .zip(std::fs::symlink_metadata(archive.path()).ok())
-            .is_some_and(|(held, named)| {
-                named.is_file() && (held.dev(), held.ino()) == (named.dev(), named.ino())
-            });
-        if !matches {
-            archive.disable_cleanup(true);
-        }
-    };
-    preserve_changed_name(archive);
-    let result = (|| {
-        context.checkpoint()?;
-        let mut input = archive.as_file().try_clone()?;
-        input.rewind()?;
-        let reader = NativeArtifactRead {
-            input,
-            context: context.clone(),
-        };
-        crate::artifact_snapshot::spool_verified_reader(
-            reader,
-            source.filename(),
-            source.digest(),
-            4 * 1024 * 1024 * 1024,
-            context.requested_cache_root(),
-        )
-    })();
-    preserve_changed_name(archive);
-    result
-}
-
-#[cfg(unix)]
-fn native_artifact_sha256(
-    artifact: &mut crate::artifact_snapshot::VerifiedArtifact,
-    context: &crate::programs::OperationContext,
-) -> Result<[u8; 32]> {
-    use sha2::{Digest as _, Sha256};
-    use std::io::{Read, Seek};
-    context.checkpoint()?;
-    eyre::ensure!(
-        artifact.size() <= 4 * 1024 * 1024 * 1024,
-        "native provenance artifact exceeds byte budget"
-    );
-    artifact.rewind()?;
-    let mut hash = Sha256::new();
-    let mut observed = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        context.checkpoint()?;
-        let count = artifact.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        observed = observed
-            .checked_add(count as u64)
-            .filter(|count| *count <= artifact.size())
-            .ok_or_else(|| eyre!("native provenance artifact length changed"))?;
-        hash.update(&buffer[..count]);
-    }
-    eyre::ensure!(
-        observed == artifact.size(),
-        "native provenance artifact is truncated"
-    );
-    artifact.rewind()?;
-    context.checkpoint()?;
-    Ok(hash.finalize().into())
-}
-
 use crate::Result;
 use crate::args::BackendArg;
 use crate::backend::options::BackendOptions;
 use crate::backend::platform_target::PlatformTarget;
-use crate::backend::static_helpers::fetch_checksum_from_shasums;
 use crate::backend::{Backend, VersionCacheManager, VersionInfo};
 use crate::build_time::built_info;
 use crate::cache::{CacheManager, CacheManagerBuilder};
 use crate::config::{CompilePurpose, Config, Settings, SettingsExt};
-use crate::file::{ExtractOptions, ExtractionFormat, display_path};
-use crate::http::{HTTP, HTTP_FETCH};
+use crate::http::HTTP_FETCH;
 use crate::install_context::InstallContext;
-use crate::lockfile::{PlatformInfo, ProvenanceType};
+use crate::lockfile::PlatformInfo;
 use crate::platform::Platform;
 use crate::toolset::{ToolRequest, ToolVersion, ToolVersionOptions, Toolset};
 use crate::ui::progress_report::SingleReport;
-use crate::{dirs, file, plugins, sysconfig};
+use crate::{dirs, plugins};
 use async_trait::async_trait;
 use eyre::{bail, eyre};
 use flate2::read::GzDecoder;
@@ -128,8 +28,6 @@ use tokio::sync::Mutex;
 use versions::Versioning;
 use xx::regex;
 
-const ATTESTATION_HELP: &str = "To disable attestation verification, set PAKRO_PYTHON_GITHUB_ATTESTATIONS=false\n\
-    or add `python.github_attestations = false` under [settings] in pakro.toml";
 const PBS_RELEASE_DOWNLOAD_URL: &str =
     "https://github.com/astral-sh/python-build-standalone/releases/download/";
 /// PyPy's own release index. python-build-standalone ships CPython only, so this is where the
@@ -218,89 +116,6 @@ fn native_archive_flavor(flavor: Option<&str>) -> Result<native::RuntimeFlavor> 
         }
         _ => bail!("unknown native Python runtime archive flavor"),
     }
-}
-
-fn native_provenance_record(source: &pakro_index::artifact::SourceArtifact) -> Result<Vec<u8>> {
-    eyre::ensure!(
-        source.url().query().is_none(),
-        "native runtime provenance requires a canonical URL without a query"
-    );
-    Ok(serde_json::to_vec(&serde_json::json!({
-        "schema":1,"kind":"github_attestations","repository":"astral-sh/python-build-standalone",
-        "filename":source.filename(),"url":source.url().as_str(),"digest":source.digest().to_string(),
-    }))?)
-}
-
-fn native_provenance_name(record: &[u8]) -> String {
-    let key = pakro_store::Digest::from_sha256_bytes(record).hex();
-    format!("{key}.json")
-}
-
-fn native_provenance_path(
-    root: &Path,
-    source: &pakro_index::artifact::SourceArtifact,
-) -> Result<PathBuf> {
-    Ok(root
-        .join("provenance")
-        .join(native_provenance_name(&native_provenance_record(source)?)))
-}
-
-fn native_provenance_cached(
-    root: &Path,
-    source: &pakro_index::artifact::SourceArtifact,
-) -> Result<bool> {
-    let expected = native_provenance_record(source)?;
-    let path = native_provenance_path(root, source)?;
-    let metadata = match std::fs::symlink_metadata(&path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
-    eyre::ensure!(
-        metadata.is_file(),
-        "native runtime provenance cache is not a regular file"
-    );
-    let file = std::fs::File::open(&path)?;
-    let mut actual = Vec::new();
-    file.take(expected.len() as u64 + 1)
-        .read_to_end(&mut actual)?;
-    eyre::ensure!(
-        actual == expected,
-        "native runtime provenance cache is corrupt or does not match its source"
-    );
-    Ok(true)
-}
-
-/// Called only after successful verification, or an exact lock carrying a
-/// previously verified attestation, and after the archive digest was checked.
-fn record_native_provenance(
-    root: &Path,
-    source: &pakro_index::artifact::SourceArtifact,
-) -> Result<()> {
-    use std::io::Write;
-    if native_provenance_cached(root, source)? {
-        return Ok(());
-    }
-    let path = native_provenance_path(root, source)?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| eyre!("native provenance cache parent missing"))?;
-    std::fs::create_dir_all(parent)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(&native_provenance_record(source)?)?;
-    temporary.flush()?;
-    temporary.as_file().sync_all()?;
-    match temporary.persist_noclobber(&path) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            eyre::ensure!(
-                native_provenance_cached(root, source)?,
-                "concurrent native provenance cache disappeared"
-            );
-        }
-        Err(error) => return Err(error.error.into()),
-    }
-    Ok(())
 }
 
 pub(crate) fn python_path(tv: &ToolVersion) -> PathBuf {
@@ -466,13 +281,13 @@ pub(crate) fn pinned_shared_language_spec(
     }
     eyre::ensure!(pin.install.is_none(), "prebuilt Python pin cannot select a source installation without its build result");
     eyre::ensure!(
-        pin.url.is_some() && pin.checksum.is_some(),
-        "a frozen runtime pin requires its exact URL and digest"
+        pin.url.is_some(),
+        "a frozen runtime pin requires its exact URL"
     );
     let target = PythonPlugin::native_target_using(&PlatformTarget::from_current(), settings)?;
     let plan = pinned_runtime_plan(requested.version_only(), pin, &target, settings)?;
     if let Some(expected) = requested.build_pin() {
-        let (_, actual, _, _) = native::pbs_filename(plan.source().filename())?
+        let (_, actual, _, _) = native::pbs_filename(plan.filename())?
             .ok_or_else(|| eyre!("an explicit Python build requires an exact PBS archive"))?;
         eyre::ensure!(
             actual == expected,
@@ -550,16 +365,10 @@ impl PythonPlugin {
             // Validate the frozen commitment before reading local candidates.
             // This factory is exactly the native from_locked branch, with no
             // remote catalog discovery or version completion.
-            let spec = pinned_shared_language_spec(version, pin, false, operation.settings())?;
+            let _ = pinned_shared_language_spec(version, pin, false, operation.settings())?;
             tool_version
                 .lock_platforms
                 .insert(PlatformTarget::from_current().to_key(), pin.clone());
-            Self::native_provenance_preflight(
-                spec.plan(),
-                &tool_version,
-                &self.get_platform_key(),
-                operation.settings(),
-            )?;
         }
         let repository =
             crate::libraries::language::repository::LanguageRepository::open_readonly(operation)?;
@@ -583,11 +392,9 @@ impl PythonPlugin {
                     language.spec().patch_sysconfig(),
                     operation.settings(),
                 )?;
-                let source = language.spec().plan().source();
-                let pinned = expected.plan().source();
                 if expected.key() != language.key()
-                    || source.filename() != pinned.filename()
-                    || source.digest() != pinned.digest()
+                    || language.spec().plan().filename() != expected.plan().filename()
+                    || language.spec().plan().source_digest() != expected.plan().source_digest()
                 {
                     continue;
                 }
@@ -595,7 +402,7 @@ impl PythonPlugin {
                 // as one source; reuse its exact release-locator validator.
                 expected
                     .plan()
-                    .validate_source_locator(source.url().as_str())?;
+                    .validate_source_locator(language.spec().plan().url().as_str())?;
             }
             matching.push(language);
         }
@@ -614,9 +421,7 @@ impl PythonPlugin {
                 "shared exact Python request {version} is ambiguous: {candidates}; pin one distribution build"
             );
         }
-        if let Some(existing) = matching.first()
-            && !operation.settings().force_provenance_verify()
-        {
+        if let Some(existing) = matching.first() {
             progress.set_message(format!("reuse shared Python {}", requested.as_str()));
             let lease = repository
                 .acquire_by_key(&existing.key())?
@@ -627,25 +432,6 @@ impl PythonPlugin {
             operation.policy().writes.libraries,
             "operation policy forbids shared language installation"
         );
-        // A missing pinned instance retains the exact frozen PlatformInfo.
-        // Revalidation of an existing instance also preserves its actual
-        // source and adaptation recipe, never manufacturing another build.
-        if runtime_pin.is_none()
-            && let Some(existing) = matching.first()
-        {
-            let source = existing.spec().plan().source();
-            tool_version.lock_platforms.insert(
-                PlatformTarget::from_current().to_key(),
-                PlatformInfo {
-                    url: Some(source.url().to_string()),
-                    checksum: Some(source.digest().to_string().replacen('-', ":", 1)),
-                    ..Default::default()
-                },
-            );
-        }
-        let recipe = matching
-            .first()
-            .map(|existing| existing.spec().patch_sysconfig());
         let install = InstallContext {
             config,
             ts: Arc::new(Toolset::default()),
@@ -657,7 +443,7 @@ impl PythonPlugin {
             before_date: None,
             dependency_context: tokio::sync::OnceCell::new(),
         };
-        self.install_native_body(operation, &install, &mut tool_version, recipe)
+        self.install_native_body(operation, &install, &mut tool_version, None)
             .await
     }
 
@@ -796,7 +582,7 @@ impl PythonPlugin {
     ) -> Result<native::pipeline::RuntimeInstallPlan> {
         let archive_target = Self::native_target_using(target, settings)?;
         if let Some(info) = tv.lock_platforms.get(&target.to_key())
-            && (info.url.is_some() || info.checksum.is_some() || info.provenance.is_some())
+            && info.url.is_some()
         {
             let plan = pinned_runtime_plan(&tv.version, info, &archive_target, settings)?;
             return Ok(plan);
@@ -854,8 +640,8 @@ impl PythonPlugin {
             eyre::ensure!(
                 tv.lock_platforms
                     .get(&target.to_key())
-                    .is_some_and(|info| info.url.is_some() && info.checksum.is_some()),
-                "locked native installation requires an exact runtime source and digest"
+                    .is_some_and(|info| info.url.is_some()),
+                "locked native installation requires an exact runtime source URL"
             );
         }
         let cache_root = context.requested_cache_root().join("python/native-v1");
@@ -877,95 +663,31 @@ impl PythonPlugin {
         &self,
         plan: &native::pipeline::RuntimeInstallPlan,
         context: &crate::programs::OperationContext,
-    ) -> Result<tempfile::NamedTempFile> {
-        use std::io::{Read, Seek, Write};
+    ) -> Result<native::artifact::NativeArchive> {
         context.checkpoint()?;
-        let request_source = native::transport::download_source(
-            plan.source(),
+        let request_url = native::transport::request_url(
+            plan.url().clone(),
             context.settings().url_replacements.as_ref(),
         )?;
-        let transport =
-            pakro_index::artifact::ArtifactTransport::new(Self::native_client(context.settings()))?;
-        let operation = context.clone();
-        let expected = plan.source().clone();
-        let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move||runtime.block_on(async move {
-            let cache_root=operation.requested_cache_root().join("python/native-v1");
-            #[cfg(unix)]
-            let cache_pin=pakro_store::control::open_trusted_store_with_deadline(&cache_root,nix::unistd::geteuid().as_raw(),true,operation.policy().deadline)?;
-            let policy=if operation.policy().offline {pakro_index::artifact::NetworkPolicy::Offline}else{pakro_index::artifact::NetworkPolicy::Allowed};
-            let cancellation=operation.cancellation_token();
-            let mut verified=tokio::select! {
-                _=cancellation.cancelled()=>return Err(eyre!("native artifact acquisition cancelled")),
-                result=tokio::time::timeout_at(tokio::time::Instant::from_std(operation.policy().deadline),native::artifact::acquire_runtime_artifact(&request_source,&cache_root,&transport,policy))=>result.map_err(|_|eyre!("native artifact acquisition timed out"))??,
-            };
-            eyre::ensure!(verified.digest()==expected.digest() && verified.filename()==expected.filename(),"runtime artifact identity changed");
-            verified.rewind()?;
-            #[cfg(unix)]
-            eyre::ensure!(pakro_store::control::FileIdentity::of(&cache_pin)?==pakro_store::control::FileIdentity::of(&pakro_store::control::open_trusted_store_with_deadline(&cache_root,nix::unistd::geteuid().as_raw(),false,operation.policy().deadline)?)?,"native artifact cache root changed");
-            let mut private=tempfile::NamedTempFile::new_in(&cache_root)?;
-            let mut buffer=[0u8;64*1024]; let mut copied=0u64;
-            loop {
-                operation.checkpoint()?;
-                let count=verified.read(&mut buffer)?;
-                if count==0 {break;}
-                private.write_all(&buffer[..count])?;
-                copied+=count as u64;
-            }
-            eyre::ensure!(copied==verified.size(),"runtime artifact snapshot is incomplete");
-            private.flush()?;
-            #[cfg(unix)]
-            eyre::ensure!(pakro_store::control::FileIdentity::of(&cache_pin)?==pakro_store::control::FileIdentity::of(&pakro_store::control::open_trusted_store_with_deadline(&cache_root,nix::unistd::geteuid().as_raw(),false,operation.policy().deadline)?)?,"native artifact cache root changed");
-            operation.checkpoint()?;
-            Ok(private)
-        })).await?
-    }
-
-    fn native_operation_context(
-        settings: &Settings,
-        locked: bool,
-    ) -> Result<crate::programs::OperationContext> {
-        use crate::programs::{
-            AllowedWrites, OperationContextInputs, OperationPolicy, RequestBudget,
-            capture_operation_context,
+        let client = Self::native_client(context.settings()).build()?;
+        let cache_root = context.requested_cache_root().join("python/native-v1");
+        let policy = if context.policy().offline {
+            pakro_index::artifact::NetworkPolicy::Offline
+        } else {
+            pakro_index::artifact::NetworkPolicy::Allowed
         };
-        // The legacy boundary creates one invocation budget before source IO.
-        let deadline = std::time::Instant::now()
-            .checked_add(settings.http_download_timeout())
-            .ok_or_else(|| eyre!("native installation deadline overflow"))?;
-        Ok(capture_operation_context(OperationContextInputs {
-            settings,
-            policy: OperationPolicy {
-                locked,
-                offline: settings.offline(),
-                deadline,
-                budget: RequestBudget {
-                    max_arguments: 1024,
-                    max_total_argument_bytes: 1024 * 1024,
-                    max_declarations: 65536,
-                    max_runtime_candidates: 65536,
-                },
-                writes: AllowedWrites {
-                    libraries: true,
-                    project_selection: false,
-                    lockfile: false,
-                    declarations: false,
-                },
-            },
-            cancellation: tokio_util::sync::CancellationToken::new(),
-            data_root: dirs::DATA.to_path_buf(),
-            cache_root: dirs::CACHE.to_path_buf(),
-            python_sources: None,
-            python_target_description: None,
-        })?)
-    }
-
-    async fn native_archive(
-        &self,
-        plan: &native::pipeline::RuntimeInstallPlan,
-    ) -> Result<tempfile::NamedTempFile> {
-        let operation = Self::native_operation_context(&Settings::get(), false)?;
-        self.native_archive_in_context(plan, &operation).await
+        let archive = native::artifact::download_runtime_archive(
+            plan.filename(),
+            &request_url,
+            &client,
+            &cache_root,
+            policy,
+            context.policy().deadline,
+            context.cancellation_token(),
+        )
+        .await?;
+        context.checkpoint()?;
+        Ok(archive)
     }
 
     /// The native install body for one already-frozen operation context. The
@@ -982,73 +704,28 @@ impl PythonPlugin {
         ctx.pr.set_message("select runtime source".into());
         let plan = tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
-            self.native_plan_in_context(tv, &PlatformTarget::from_current(), &operation),
+            self.native_plan_in_context(tv, &PlatformTarget::from_current(), operation),
         )
         .await
         .map_err(|_| eyre!("native installation timed out during source selection"))??;
         operation.checkpoint()?;
-        Self::native_provenance_preflight(
-            &plan,
-            tv,
-            &self.get_platform_key(),
-            operation.settings(),
-        )?;
         let raw_opts = tv.request.options();
         let spec = crate::libraries::language::repository::LanguageInstallSpec::from_plan(
             &plan,
             existing_recipe.unwrap_or_else(|| PythonOptions::new(&raw_opts).patch_sysconfig()),
         )?;
-        let platform_key = self.get_platform_key();
-        let has_integrity = Self::has_precompiled_lockfile_integrity(tv, &platform_key);
-        let attestations = Self::github_attestations_enabled_using(operation.settings());
-        let force_proof = operation.settings().force_provenance_verify();
         ctx.pr.set_message(format!(
             "prepare shared runtime {}",
-            plan.source().filename()
+            plan.filename()
         ));
-        let revalidating = std::sync::atomic::AtomicBool::new(false);
-        let lease=crate::programs::install::runtime::prepare_language_with_revalidation(
-            &spec,&operation,
-            || {
-                revalidating.store(true, std::sync::atomic::Ordering::Relaxed);
-                if plan.distribution()!=native::RuntimeDistribution::Pbs || !attestations { return Ok(false); }
-                Ok(force_proof || (!has_integrity && !native::provenance::cached(&operation,plan.source())?))
-            },
-            || async {
-                ctx.pr.set_message(format!("acquire {}",plan.source().filename()));
-                let archive=self.native_archive_in_context(&plan,&operation).await?;
-                ctx.pr.set_message(format!("verify checksum {}",plan.source().filename()));
-                let hashing=operation.clone();let source=plan.source().clone();
-                let (artifact,sha256)=tokio::task::spawn_blocking(move|| {
-                    let mut archive=archive;
-                    let mut artifact=spool_native_archive(&mut archive,&source,&hashing)?;
-                    let sha256=native_artifact_sha256(&mut artifact,&hashing)?;
-                    Ok::<_,eyre::Report>((artifact,sha256))
-                }).await??;
-                operation.checkpoint()?;
-                if plan.distribution()==native::RuntimeDistribution::Pbs {
-                    if !force_proof && (has_integrity || (attestations && native::provenance::cached(&operation,plan.source())?)) {
-                        ctx.pr.set_message(format!("provenance from verified {} {}",if has_integrity {"lock"} else {"cache"},plan.source().filename()));
-                        tv.lock_platforms.entry(platform_key.clone()).or_default().provenance=Some(ProvenanceType::GithubAttestations);
-                        native::provenance::record(&operation,plan.source())?;
-                    } else {
-                        ctx.pr.set_message(if attestations {format!("verify provenance {}",plan.source().filename())} else {format!("provenance disabled by settings {}",plan.source().filename())});
-                        eyre::ensure!(!operation.policy().offline || !attestations,"offline Python runtime is missing cached provenance; use a verified runtime lock");
-                        self.verify_precompiled_provenance_digest_using(ctx,tv,&platform_key,sha256,operation.settings()).await?;
-                        if tv.lock_platforms.get(&platform_key).is_some_and(|info|info.provenance==Some(ProvenanceType::GithubAttestations)) {
-                            native::provenance::record(&operation,plan.source())?;
-                        }
-                    }
-                }
-                operation.checkpoint()?;
-                if revalidating.load(std::sync::atomic::Ordering::Relaxed) {
-                    ctx.pr.set_message("revalidate existing shared runtime".into());
-                } else {
-                    ctx.pr.set_message(format!("unpack {}",plan.source().filename()));
-                }
-                Ok(artifact)
-            },
-        ).await?;
+        let lease = crate::programs::install::runtime::prepare_language(&spec, operation, || async {
+            ctx.pr.set_message(format!("acquire {}", plan.filename()));
+            let archive = self.native_archive_in_context(&plan, operation).await?;
+            operation.checkpoint()?;
+            ctx.pr.set_message(format!("unpack {}", plan.filename()));
+            Ok(archive)
+        })
+        .await?;
         ctx.pr.set_message("verify shared runtime".into());
         lease.check_binding()?;
         Ok(lease.key())
@@ -1262,268 +939,6 @@ impl PythonPlugin {
         }
         Ok(result)
     }
-
-    fn github_attestations_enabled() -> bool {
-        Self::github_attestations_enabled_using(&Settings::get())
-    }
-
-    fn native_provenance_preflight(
-        plan: &native::pipeline::RuntimeInstallPlan,
-        tv: &ToolVersion,
-        platform_key: &str,
-        settings: &Settings,
-    ) -> Result<()> {
-        if plan.distribution() == native::RuntimeDistribution::PyPy {
-            eyre::ensure!(
-                tv.lock_platforms
-                    .get(platform_key)
-                    .is_none_or(|info| info.provenance.is_none()),
-                "PyPy runtime has an unsupported locked provenance requirement"
-            );
-        } else {
-            Self::ensure_precompiled_provenance_setting_using(
-                tv,
-                platform_key,
-                Self::github_attestations_enabled_using(settings),
-            )?;
-        }
-        Ok(())
-    }
-    fn github_attestations_enabled_using(settings: &Settings) -> bool {
-        settings
-            .python
-            .github_attestations
-            .unwrap_or(settings.github_attestations)
-    }
-
-    fn detect_precompiled_provenance(&self) -> Option<ProvenanceType> {
-        // Provenance only applies to precompiled binaries, not compiled-from-source.
-        // On Windows, precompiled is always used regardless of compile setting.
-        let uses_precompiled =
-            cfg!(windows) || Settings::get().python_compile(CompilePurpose::Inspect) != Some(true);
-        if !uses_precompiled || !Self::github_attestations_enabled() {
-            return None;
-        }
-        Some(ProvenanceType::GithubAttestations)
-    }
-
-    fn has_precompiled_lockfile_integrity(tv: &ToolVersion, platform_key: &str) -> bool {
-        tv.lock_platforms
-            .get(platform_key)
-            .is_some_and(|pi| pi.checksum.is_some() && pi.provenance.is_some())
-    }
-
-    fn ensure_precompiled_provenance_setting_enabled(
-        tv: &ToolVersion,
-        platform_key: &str,
-    ) -> Result<()> {
-        Self::ensure_precompiled_provenance_setting_using(
-            tv,
-            platform_key,
-            Self::github_attestations_enabled(),
-        )
-    }
-    fn ensure_precompiled_provenance_setting_using(
-        tv: &ToolVersion,
-        platform_key: &str,
-        enabled: bool,
-    ) -> Result<()> {
-        crate::backend::ensure_provenance_setting_enabled(tv, platform_key, |provenance| {
-            match provenance {
-                ProvenanceType::GithubAttestations => Ok(!enabled),
-                _ => Err(eyre!(
-                    "Lockfile has unexpected provenance type {provenance} for python tool {tv}. \
-                     Update the lockfile to remove the stale provenance entry."
-                )),
-            }
-        })
-    }
-
-    async fn verify_precompiled_provenance(
-        &self,
-        ctx: &InstallContext,
-        tv: &mut ToolVersion,
-        platform_key: &str,
-        tarball_path: &std::path::Path,
-    ) -> Result<()> {
-        self.verify_precompiled_provenance_using(
-            ctx,
-            tv,
-            platform_key,
-            tarball_path,
-            &Settings::get(),
-        )
-        .await
-    }
-    async fn verify_precompiled_provenance_using(
-        &self,
-        ctx: &InstallContext,
-        tv: &mut ToolVersion,
-        platform_key: &str,
-        tarball_path: &Path,
-        settings: &Settings,
-    ) -> Result<()> {
-        // Check lockfile provenance expectation before verification
-        let locked_provenance = tv
-            .lock_platforms
-            .get_mut(platform_key)
-            .and_then(|pi| pi.provenance.take());
-
-        // Verify GitHub artifact attestations for precompiled binaries
-        // Returns Ok(true) if verified, Ok(false) if skipped, Err if failed
-        let verified = self
-            .verify_github_artifact_attestations_using(
-                ctx.pr.as_ref(),
-                tarball_path,
-                &tv.version,
-                settings,
-            )
-            .await?;
-
-        Self::finish_precompiled_provenance(tv, platform_key, locked_provenance, verified)
-    }
-
-    #[cfg(unix)]
-    async fn verify_precompiled_provenance_digest_using(
-        &self,
-        ctx: &InstallContext,
-        tv: &mut ToolVersion,
-        platform_key: &str,
-        sha256: [u8; 32],
-        settings: &Settings,
-    ) -> Result<()> {
-        let locked_provenance = tv
-            .lock_platforms
-            .get_mut(platform_key)
-            .and_then(|info| info.provenance.take());
-        let verified = self
-            .verify_github_artifact_digest_using(ctx.pr.as_ref(), sha256, &tv.version, settings)
-            .await?;
-        Self::finish_precompiled_provenance(tv, platform_key, locked_provenance, verified)
-    }
-
-    fn finish_precompiled_provenance(
-        tv: &mut ToolVersion,
-        platform_key: &str,
-        locked_provenance: Option<ProvenanceType>,
-        verified: bool,
-    ) -> Result<()> {
-        // Record provenance only if verification actually succeeded (not skipped)
-        if verified {
-            let pi = tv
-                .lock_platforms
-                .entry(platform_key.to_string())
-                .or_default();
-            pi.provenance = Some(ProvenanceType::GithubAttestations);
-        }
-
-        // Enforce lockfile provenance
-        if let Some(ref expected) = locked_provenance {
-            let got = tv
-                .lock_platforms
-                .get(platform_key)
-                .and_then(|pi| pi.provenance.as_ref());
-            if got.is_none_or(|g| g != expected) {
-                let got_str = got
-                    .map(|g| g.to_string())
-                    .unwrap_or_else(|| "no verification".to_string());
-                return Err(eyre!(
-                    "Lockfile requires {expected} provenance for {tv} but {got_str} was used. \
-                     This may indicate a downgrade attack. Enable the corresponding verification setting \
-                     or update the lockfile."
-                ));
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn verify_github_artifact_attestations(
-        &self,
-        pr: &dyn SingleReport,
-        tarball_path: &std::path::Path,
-        version: &str,
-    ) -> Result<bool> {
-        self.verify_github_artifact_attestations_using(pr, tarball_path, version, &Settings::get())
-            .await
-    }
-    async fn verify_github_artifact_attestations_using(
-        &self,
-        pr: &dyn SingleReport,
-        tarball_path: &Path,
-        version: &str,
-        settings: &Settings,
-    ) -> Result<bool> {
-        if !Self::github_attestations_enabled_using(settings) {
-            debug!("GitHub artifact attestations verification disabled for Python");
-            return Ok(false);
-        }
-
-        pr.set_message("verify GitHub artifact attestations".to_string());
-
-        let result = crate::github::sigstore::verify_attestation_using(
-            tarball_path,
-            "astral-sh",
-            "python-build-standalone",
-            None, // Accept any workflow from repo
-            None,
-            true,
-            settings,
-        )
-        .await;
-        Self::report_github_attestation(pr, version, result)
-    }
-
-    #[cfg(unix)]
-    async fn verify_github_artifact_digest_using(
-        &self,
-        pr: &dyn SingleReport,
-        sha256: [u8; 32],
-        version: &str,
-        settings: &Settings,
-    ) -> Result<bool> {
-        if !Self::github_attestations_enabled_using(settings) {
-            return Ok(false);
-        }
-        pr.set_message("verify GitHub artifact attestations".into());
-        let result = crate::github::sigstore::verify_attestation_sha256_using(
-            sha256,
-            "astral-sh",
-            "python-build-standalone",
-            None,
-            None,
-            true,
-            settings,
-        )
-        .await;
-        Self::report_github_attestation(pr, version, result)
-    }
-
-    fn report_github_attestation(
-        pr: &dyn SingleReport,
-        version: &str,
-        result: std::result::Result<bool, crate::github::sigstore::AttestationError>,
-    ) -> Result<bool> {
-        match result {
-            Ok(true) => {
-                pr.set_message("✓ GitHub artifact attestations verified".to_string());
-                debug!(
-                    "GitHub artifact attestations verified successfully for python@{}",
-                    version
-                );
-                Ok(true)
-            }
-            Ok(false) => Err(eyre!(
-                "GitHub artifact attestations verification failed for python@{version}\n{ATTESTATION_HELP}"
-            )),
-            Err(crate::github::sigstore::AttestationError::NoAttestations) => Err(eyre!(
-                "No GitHub artifact attestations found for python@{version}\n{ATTESTATION_HELP}"
-            )),
-            Err(e) => Err(eyre!(
-                "GitHub artifact attestations verification failed for python@{version}: {e}\n{ATTESTATION_HELP}"
-            )),
-        }
-    }
 }
 
 #[async_trait]
@@ -1534,7 +949,7 @@ impl Backend for PythonPlugin {
 
     fn versions_host_skip_reason(&self, _listing_opts: &ToolVersionOptions) -> Option<String> {
         cfg!(any(target_os = "macos", target_os = "linux"))
-            .then(|| "Python runtime catalogs bind target, flavor and expected hashes".to_string())
+            .then(|| "Python runtime catalogs bind target and flavor".to_string())
     }
 
     async fn resolve_exact_version(
@@ -1592,19 +1007,7 @@ impl Backend for PythonPlugin {
     }
 
     async fn security_info(&self) -> Vec<crate::backend::SecurityFeature> {
-        use crate::backend::SecurityFeature;
-
-        let mut features = vec![SecurityFeature::Checksum {
-            algorithm: Some("sha256".to_string()),
-        }];
-
-        if self.detect_precompiled_provenance().is_some() {
-            features.push(SecurityFeature::GithubAttestations {
-                signer_workflow: None,
-            });
-        }
-
-        features
+        Vec::new()
     }
 
     async fn install_version_(
@@ -1703,9 +1106,6 @@ impl Backend for PythonPlugin {
             && settings.python_compile(CompilePurpose::Inspect) != Some(true)
             && let Some(info) = tv.lock_platforms.get(&self.get_platform_key())
         {
-            if let Some(checksum) = &info.checksum {
-                options.insert("python.archive.checksum".into(), checksum.clone());
-            }
             if let Some(filename) = info
                 .url
                 .as_deref()
@@ -1750,46 +1150,9 @@ impl Backend for PythonPlugin {
                 .get(&platform)
                 .cloned()
                 .unwrap_or_default();
-            info.url = Some(plan.source().url().to_string());
-            info.checksum = Some(plan.source().digest().to_string().replacen('-', ":", 1));
-            if plan.distribution() == native::RuntimeDistribution::Pbs && info.provenance.is_some()
-            {
-                Self::ensure_precompiled_provenance_setting_enabled(tv, &platform)?;
-            }
-            if plan.distribution() == native::RuntimeDistribution::PyPy {
-                eyre::ensure!(
-                    info.provenance.is_none(),
-                    "PyPy runtime has an unsupported locked provenance requirement"
-                );
-            } else if Self::has_precompiled_lockfile_integrity(tv, &platform)
-                && !Settings::get().force_provenance_verify()
-            {
-                Self::ensure_precompiled_provenance_setting_enabled(tv, &platform)?;
-            } else if Self::github_attestations_enabled() {
-                let proof_root = self.ba.cache_path().join("native-v1");
-                if !Settings::get().force_provenance_verify()
-                    && native_provenance_cached(&proof_root, plan.source())?
-                {
-                    info.provenance = Some(ProvenanceType::GithubAttestations);
-                    return Ok(info);
-                }
-                eyre::ensure!(
-                    !Settings::get().offline(),
-                    "offline Python runtime is missing cached provenance; use a verified runtime lock"
-                );
-                let archive = self.native_archive(&plan).await?;
-                if self
-                    .verify_github_artifact_attestations(
-                        &crate::ui::progress_report::QuietReport::new(),
-                        archive.path(),
-                        &tv.version,
-                    )
-                    .await?
-                {
-                    info.provenance = Some(ProvenanceType::GithubAttestations);
-                    record_native_provenance(&proof_root, plan.source())?;
-                }
-            }
+            info.url = Some(plan.url().to_string());
+            info.checksum = None;
+            info.provenance = None;
             return Ok(info);
         }
         let version = &tv.version;
@@ -1814,33 +1177,8 @@ impl Backend for PythonPlugin {
             "https://github.com/astral-sh/python-build-standalone/releases/download/{tag}/{filename}"
         );
 
-        // Fetch SHA256SUMS from the release to get the checksum
-        let shasums_url = format!(
-            "https://github.com/astral-sh/python-build-standalone/releases/download/{tag}/SHA256SUMS"
-        );
-        let mut checksum = fetch_checksum_from_shasums(&shasums_url, &filename).await;
-
-        // Detect provenance for precompiled binaries
-        let mut provenance = self.detect_precompiled_provenance();
-        if provenance.is_some() {
-            let artifact =
-                crate::lockfile::generate::download_for_verification(&url, &mut checksum).await?;
-            if !self
-                .verify_github_artifact_attestations(
-                    &crate::ui::progress_report::QuietReport::new(),
-                    &artifact.path().join("artifact"),
-                    version,
-                )
-                .await?
-            {
-                provenance = None;
-            }
-        }
-
         Ok(PlatformInfo {
             url: Some(url),
-            checksum,
-            provenance,
             ..Default::default()
         })
     }
@@ -2167,60 +1505,8 @@ mod tests {
         assert!(native::is_exact_request("pypy3.10-7.3.17"));
     }
 
-    #[test]
-    fn native_provenance_cache_is_exact_and_survives_an_offline_replay() {
-        let root = tempfile::tempdir().unwrap();
-        let source = pakro_index::artifact::SourceArtifact::new(
-            "runtime.tar.gz",
-            "https://github.com/official/runtime.tar.gz",
-            pakro_store::Digest::from_sha256_bytes(b"archive"),
-        )
-        .unwrap();
-        assert!(!native_provenance_cached(root.path(), &source).unwrap());
-        record_native_provenance(root.path(), &source).unwrap();
-        assert!(native_provenance_cached(root.path(), &source).unwrap());
-        for other in [
-            pakro_index::artifact::SourceArtifact::new(
-                "other.tar.gz",
-                source.url().as_str(),
-                source.digest(),
-            )
-            .unwrap(),
-            pakro_index::artifact::SourceArtifact::new(
-                source.filename(),
-                "https://github.com/other/runtime.tar.gz",
-                source.digest(),
-            )
-            .unwrap(),
-        ] {
-            assert!(!native_provenance_cached(root.path(), &other).unwrap());
-        }
-        let other_digest = pakro_index::artifact::SourceArtifact::new(
-            source.filename(),
-            source.url().as_str(),
-            pakro_store::Digest::from_sha256_bytes(b"other"),
-        )
-        .unwrap();
-        assert!(!native_provenance_cached(root.path(), &other_digest).unwrap());
-    }
-
-    #[test]
-    fn native_provenance_cache_rejects_corrupt_or_partial_records() {
-        let root = tempfile::tempdir().unwrap();
-        let source = pakro_index::artifact::SourceArtifact::new(
-            "runtime.tar.gz",
-            "https://github.com/official/runtime.tar.gz",
-            pakro_store::Digest::from_sha256_bytes(b"archive"),
-        )
-        .unwrap();
-        let path = native_provenance_path(root.path(), &source).unwrap();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"{}").unwrap();
-        assert!(native_provenance_cached(root.path(), &source).is_err());
-    }
-
     #[tokio::test]
-    async fn native_locked_plan_is_exact_and_works_offline_without_catalog() {
+    async fn native_locked_plan_is_exact_and_works_offline_without_catalog_or_checksum() {
         use crate::config::settings::SettingsPartial;
         use confique::Layer;
         let _guard = crate::test::SettingsGuard::lock();
@@ -2231,71 +1517,17 @@ mod tests {
         let mut tv = crate::backend::static_helpers::test_tool_version(&backend, "3.15.0", &[]);
         let target = PlatformTarget::new(Platform::parse("macos-arm64").unwrap());
         let locator = "https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.15.0%2B20261013-aarch64-apple-darwin-install_only_stripped.tar.gz";
-        let checksum = format!("sha256:{}", "a".repeat(64));
         tv.lock_platforms.insert(
             target.to_key(),
             PlatformInfo {
                 url: Some(locator.into()),
-                checksum: Some(checksum.clone()),
                 ..Default::default()
             },
         );
         let plan = backend.native_plan(&tv, &target).await.unwrap();
-        assert_eq!(plan.source().url().as_str(), locator);
-        assert_eq!(
-            plan.source().digest().to_string().replacen('-', ":", 1),
-            checksum
-        );
+        assert_eq!(plan.url().as_str(), locator);
+        assert!(plan.source_digest().is_none());
         assert_eq!(plan.flavor(), native::RuntimeFlavor::InstallOnlyStripped);
-    }
-
-    #[tokio::test]
-    async fn native_legacy_locked_hash_requires_migration_before_catalog_or_download() {
-        use crate::config::settings::SettingsPartial;
-        use confique::Layer;
-        let _guard = crate::test::SettingsGuard::lock();
-        let mut partial = SettingsPartial::empty();
-        partial.offline = Some(true);
-        Settings::reset(Some(partial));
-        let backend = PythonPlugin::new();
-        let mut tv = crate::backend::static_helpers::test_tool_version(&backend, "3.15.0", &[]);
-        let target = PlatformTarget::new(Platform::parse("macos-arm64").unwrap());
-        tv.lock_platforms.insert(target.to_key(), PlatformInfo {
-            url: Some("https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.15.0+20261013-aarch64-apple-darwin-install_only.tar.gz".into()),
-            checksum: Some(format!("blake3:{}", "a".repeat(64))), ..Default::default()
-        });
-        let error = backend
-            .native_plan(&tv, &target)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("migration"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn native_provenance_without_an_exact_source_cannot_authorize_a_new_artifact() {
-        use crate::config::settings::SettingsPartial;
-        use confique::Layer;
-        let _guard = crate::test::SettingsGuard::lock();
-        let mut partial = SettingsPartial::empty();
-        partial.offline = Some(true);
-        Settings::reset(Some(partial));
-        let backend = PythonPlugin::new();
-        let mut tv = crate::backend::static_helpers::test_tool_version(&backend, "3.15.0", &[]);
-        let target = PlatformTarget::new(Platform::parse("macos-arm64").unwrap());
-        tv.lock_platforms.insert(
-            target.to_key(),
-            PlatformInfo {
-                provenance: Some(ProvenanceType::GithubAttestations),
-                ..Default::default()
-            },
-        );
-        let error = backend
-            .native_plan(&tv, &target)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("checksum"), "{error}");
     }
 
     #[test]
@@ -2381,7 +1613,7 @@ mod tests {
     }
 
     #[test]
-    fn native_archive_digest_participates_in_install_identity() {
+    fn native_archive_filename_participates_in_install_identity() {
         use crate::config::settings::SettingsPartial;
         use confique::Layer;
         let _guard = crate::test::SettingsGuard::lock();
@@ -2395,13 +1627,11 @@ mod tests {
         let plain = identity(&tv);
         tv.lock_platforms.insert(platform.clone(), PlatformInfo {
             url: Some("https://github.com/astral-sh/python-build-standalone/releases/download/20261013/cpython-3.15.0+20261013-aarch64-apple-darwin-install_only.tar.gz".into()),
-            checksum: Some(format!("sha256:{}", "a".repeat(64))),
             ..Default::default()
         });
         let first = identity(&tv);
         assert_ne!(first, plain);
-        tv.lock_platforms.get_mut(&platform).unwrap().checksum =
-            Some(format!("sha256:{}", "b".repeat(64)));
+        tv.lock_platforms.get_mut(&platform).unwrap().url = Some("https://github.com/astral-sh/python-build-standalone/releases/download/20261014/cpython-3.15.0+20261014-aarch64-apple-darwin-install_only.tar.gz".into());
         assert_ne!(first, identity(&tv));
     }
 
@@ -2412,7 +1642,7 @@ mod tests {
                 PythonPlugin::new()
                     .versions_host_skip_reason(&ToolVersionOptions::default())
                     .as_deref(),
-                Some("Python runtime catalogs bind target, flavor and expected hashes")
+                Some("Python runtime catalogs bind target and flavor")
             );
         }
     }
@@ -2882,18 +2112,39 @@ mod f2_shared_program_tests {
     }
 
     #[tokio::test]
-    async fn f2_shared_native_body_reports_acquire_digest_provenance_and_unpack_in_order() {
+    async fn f2_shared_native_body_reports_acquire_and_unpack_without_checksum_or_provenance() {
         let owner = tempfile::tempdir().unwrap();
         let root = owner.path().canonicalize().unwrap();
         let base = operation_context(&root, true, Duration::from_secs(120));
+        let mut server = mockito::Server::new_async().await;
+        let plugin = PythonPlugin::new();
+        let target = PythonPlugin::native_target_using(
+            &PlatformTarget::from_current(),
+            base.settings(),
+        )
+        .unwrap();
+        let bytes = archive_for("3.15.0", &target, "progress");
+        let spec = install_spec_for("3.15.0", &bytes, &target, "20261013");
+        let archive_mock = server
+            .mock("GET", "/archive.tar.gz")
+            .with_status(200)
+            .with_body(bytes.clone())
+            .expect(1)
+            .create_async()
+            .await;
         let mut settings = base.settings().clone();
-        settings.python.github_attestations = Some(true);
         settings.http_timeout = "30s".into();
         settings.http_download_timeout = "30m".into();
+        settings.url_replacements = Some(indexmap::IndexMap::from([(
+            spec.plan().url().to_string(),
+            format!("{}/archive.tar.gz", server.url()),
+        )]));
+        let mut policy = *base.policy();
+        policy.offline = false;
         let operation =
             crate::programs::capture_operation_context(crate::programs::OperationContextInputs {
                 settings: &settings,
-                policy: *base.policy(),
+                policy,
                 cancellation: base.cancellation_token(),
                 data_root: base.requested_data_root().into(),
                 cache_root: base.requested_cache_root().into(),
@@ -2901,31 +2152,6 @@ mod f2_shared_program_tests {
                 python_target_description: None,
             })
             .unwrap();
-        let plugin = PythonPlugin::new();
-        let target = PythonPlugin::native_target_using(
-            &PlatformTarget::from_current(),
-            operation.settings(),
-        )
-        .unwrap();
-        let bytes = archive_for("3.15.0", &target, "progress");
-        let spec = install_spec_for("3.15.0", &bytes, &target, "20261013");
-        let source = spec.plan().source();
-        let cache = operation.requested_cache_root().join("python/native-v1");
-        std::fs::create_dir_all(&cache).unwrap();
-        let mut artifact = crate::artifact_snapshot::spool_verified_reader(
-            std::io::Cursor::new(&bytes),
-            source.filename(),
-            source.digest(),
-            bytes.len() as u64,
-            &cache,
-        )
-        .unwrap();
-        crate::artifact_snapshot::publish_verified_artifact(
-            &mut artifact,
-            &cache,
-            bytes.len() as u64,
-        )
-        .unwrap();
         let request = ToolRequest::new(
             plugin.ba.clone(),
             "3.15.0+20261013",
@@ -2936,9 +2162,7 @@ mod f2_shared_program_tests {
         version.lock_platforms.insert(
             PlatformTarget::from_current().to_key(),
             PlatformInfo {
-                url: Some(source.url().to_string()),
-                checksum: Some(source.digest().to_string().replacen('-', ":", 1)),
-                provenance: Some(ProvenanceType::GithubAttestations),
+                url: Some(spec.plan().url().to_string()),
                 ..Default::default()
             },
         );
@@ -2960,15 +2184,10 @@ mod f2_shared_program_tests {
             .install_native_body(&operation, &install, &mut version, Some(false))
             .await
             .unwrap();
+        archive_mock.assert_async().await;
         let messages = progress.0.lock().unwrap().clone();
         let mut previous = None;
-        for phase in [
-            "select runtime source",
-            "acquire ",
-            "verify checksum ",
-            "provenance",
-            "unpack ",
-        ] {
+        for phase in ["select runtime source", "acquire ", "unpack "] {
             let position = messages
                 .iter()
                 .position(|message| message.contains(phase))
@@ -2979,6 +2198,12 @@ mod f2_shared_program_tests {
             );
             previous = Some(position);
         }
+        assert!(
+            messages
+                .iter()
+                .all(|message| !message.contains("verify checksum") && !message.contains("provenance")),
+            "precompiled Python install must not run checksum or provenance verification: {messages:?}"
+        );
         assert!(
             messages.iter().all(|message| !message.contains("https://")),
             "phase reports must identify the validated filename without source locators"
@@ -3068,8 +2293,7 @@ mod f2_shared_program_tests {
         let language = prepare(&spec, &writable, &bytes).await.unwrap();
         let operation = operation_context(&root, false, Duration::from_secs(120));
         let pin = PlatformInfo {
-            url: Some(spec.plan().source().url().to_string()),
-            checksum: Some(format!("sha256:{}", "0".repeat(64))),
+            url: Some(spec.plan().url().as_str().replace("20261013", "20261014")),
             ..Default::default()
         };
         let config = Config::load_from_config_files(Default::default(), false)
@@ -3080,7 +2304,7 @@ mod f2_shared_program_tests {
             .await;
         assert!(
             result.is_err(),
-            "a local instance with another artifact must not satisfy the frozen runtime pin"
+            "a local instance with another build must not satisfy the frozen runtime pin"
         );
         language.check_binding().unwrap();
         assert!(
@@ -3100,14 +2324,7 @@ mod f2_shared_program_tests {
         let spec = install_spec(&bytes);
         let language = prepare(&spec, &operation, &bytes).await.unwrap();
         let pin = PlatformInfo {
-            url: Some(spec.plan().source().url().as_str().replace('+', "%2B")),
-            checksum: Some(
-                spec.plan()
-                    .source()
-                    .digest()
-                    .to_string()
-                    .replacen('-', ":", 1),
-            ),
+            url: Some(spec.plan().url().as_str().replace('+', "%2B")),
             ..Default::default()
         };
         let config = Config::load_from_config_files(Default::default(), false)
@@ -3131,14 +2348,7 @@ mod f2_shared_program_tests {
         let bytes = archive("3.15.0");
         let spec = install_spec(&bytes);
         let pin = PlatformInfo {
-            url: Some(spec.plan().source().url().to_string()),
-            checksum: Some(
-                spec.plan()
-                    .source()
-                    .digest()
-                    .to_string()
-                    .replacen('-', ":", 1),
-            ),
+            url: Some(spec.plan().url().to_string()),
             ..Default::default()
         };
         let error =

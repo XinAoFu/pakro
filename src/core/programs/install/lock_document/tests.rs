@@ -46,8 +46,7 @@ fn p6_runtime_overlay_replaces_source_results_and_clears_them_for_prebuilt() {
     let bytes = archive("3.15.0");
     let spec = install_spec(&bytes);
     let prebuilt = crate::lockfile::PlatformInfo {
-        url: Some(spec.plan().source().url().to_string()),
-        checksum: Some(spec.plan().source().digest().to_string().replacen('-', ":", 1)),
+        url: Some(spec.plan().url().to_string()),
         ..Default::default()
     };
     let entry = |pin: &crate::lockfile::PlatformInfo, source: bool| {
@@ -106,11 +105,16 @@ fn p6_runtime_overlay_replaces_source_results_and_clears_them_for_prebuilt() {
     for retained in ["retained runtime", "retained target", "# retained URL comment"] {
         assert!(output.contains(retained), "runtime source switching lost {retained}");
     }
-    assert!(!output.contains("source_python") && !output.contains("install ="));
+    assert!(
+        !output.contains("source_python")
+            && !output.contains("install =")
+            && !output.contains("checksum")
+            && !output.contains("provenance")
+    );
 }
 
 #[tokio::test]
-async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_provenance() {
+async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_omits_checksum_and_provenance() {
     let owner = tempfile::tempdir().unwrap();
     let root = owner.path().canonicalize().unwrap();
     let project = root.join("project");
@@ -156,10 +160,11 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_provena
         "portable lock descriptors must not repeat a complete runtime hash walk"
     );
     let target = crate::backend::platform_target::PlatformTarget::from_current().to_key();
+    assert!(source.checksum.is_none());
+    assert!(source.provenance.is_none());
     let original = format!(
-        "# native header\nlockfile_version=4 # version comment\n\n[[tools.python]]\nversion='3.15.0' # runtime comment\nbackend='core:python' # backend comment\nspecifiers=['3.15.0'] # specifier comment\nfuture_runtime='runtime stays'\n\n[tools.python.platforms.{target}]\nurl='{}' # URL comment\nchecksum='{}' # checksum comment\nprovenance='github-attestations'\nfuture_target='target stays'\n\n[future]\nwhen=2026-10-25T00:00:00Z # future comment\n",
+        "# native header\nlockfile_version=4 # version comment\n\n[[tools.python]]\nversion='3.15.0' # runtime comment\nbackend='core:python' # backend comment\nspecifiers=['3.15.0'] # specifier comment\nfuture_runtime='runtime stays'\n\n[tools.python.platforms.{target}]\nurl='{}' # URL comment\nchecksum='sha256:stale'\nprovenance='github-attestations'\nfuture_target='target stays'\n\n[future]\nwhen=2026-10-25T00:00:00Z # future comment\n",
         source.url.unwrap(),
-        source.checksum.unwrap(),
     );
     let path = project.join("pakro.lock");
     std::fs::write(&path, &original).unwrap();
@@ -182,6 +187,8 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_provena
     let output = std::str::from_utf8(&bytes).unwrap();
     let parsed = crate::lockfile::Lockfile::parse_observed(&bytes).unwrap();
     assert_eq!(parsed.tools()["python"][0].version, "3.15.0+20261013");
+    assert!(parsed.tools()["python"][0].platforms[&target].checksum.is_none());
+    assert!(parsed.tools()["python"][0].platforms[&target].provenance.is_none());
     assert!(output.contains("# runtime comment"));
     for retained in [
         "# native header",
@@ -189,8 +196,6 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_provena
         "# backend comment",
         "# specifier comment",
         "# URL comment",
-        "# checksum comment",
-        "provenance='github-attestations'",
         "future_runtime='runtime stays'",
         "future_target='target stays'",
         "when=2026-10-25T00:00:00Z # future comment",
@@ -200,6 +205,8 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_provena
             "missing retained field/comment {retained}"
         );
     }
+    assert!(!output.contains("checksum"));
+    assert!(!output.contains("provenance"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
     let model =
         crate::packages::python_resolution::lock_session::decode_root(&bytes, Default::default())
@@ -238,10 +245,8 @@ async fn p3_update_overlay_replaces_old_python_results_and_retains_foreign_nativ
     };
     let foreign = "\n[[tools.node]]\nversion='22.0.0' # other ecosystem comment\nbackend='core:node'\nspecifiers=['22.0.0']\nfuture_node='retained'\n\n[future]\nvalue='retained' # future comment\n";
     let native = format!(
-        "# unified header\nlockfile_version=4 # revision comment\n\n[[tools.python]]\nversion='3.14.0+20261013' # obsolete Python result\nbackend='core:python'\nspecifiers=['3.14.0']\n\n[[tools.python]]\nversion='3.15.0+20261013' # current runtime comment\nbackend='core:python' # backend remains\nspecifiers=['3.14.0','3.15.0'] # declarations comment\nfuture_runtime='retained runtime field'\n\n[tools.python.platforms.{target}]\nurl='{}' # source URL comment\nchecksum='{}' # source checksum comment\nprovenance='github-attestations'\nfuture_target='retained target field'\n\n[tools.python.platforms.{stale_platform}]\nurl='https://example.invalid/old-other-platform'\nchecksum='sha256-{}'\n{foreign}",
+        "# unified header\nlockfile_version=4 # revision comment\n\n[[tools.python]]\nversion='3.14.0+20261013' # obsolete Python result\nbackend='core:python'\nspecifiers=['3.14.0']\n\n[[tools.python]]\nversion='3.15.0+20261013' # current runtime comment\nbackend='core:python' # backend remains\nspecifiers=['3.14.0','3.15.0'] # declarations comment\nfuture_runtime='retained runtime field'\n\n[tools.python.platforms.{target}]\nurl='{}' # source URL comment\nfuture_target='retained target field'\n\n[tools.python.platforms.{stale_platform}]\nurl='https://example.invalid/old-other-platform'\n{foreign}",
         source.url.unwrap(),
-        source.checksum.unwrap(),
-        "03".repeat(32)
     );
     let current_key = crate::programs::install::lock::group_key(&language).unwrap();
     let stale_key = GroupKey::new("", "shared-runtime", [99; 32], Default::default()).unwrap();
@@ -320,7 +325,6 @@ async fn p3_update_overlay_replaces_old_python_results_and_retains_foreign_nativ
         "# backend remains",
         "# declarations comment",
         "# source URL comment",
-        "# source checksum comment",
         "future_runtime='retained runtime field'",
         "future_target='retained target field'",
         "# Python schema comment",

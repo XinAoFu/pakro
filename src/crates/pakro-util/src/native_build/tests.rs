@@ -237,7 +237,7 @@ impl Fixture {
                 reads.push(PathBuf::from(path));
             }
         }
-        let config = NativeBuildConfig {
+        let config = NativeBuildConfig { unpublished_output: None,
             bootstrap,
             fixed_programs: vec![worker.clone()],
             sandbox: SandboxConfig {

@@ -219,7 +219,7 @@ impl LanguageRepository {
             ensure!(spec.key().fingerprint() == manifest.key, "source language manifest disagrees with its build identity");
             return Ok(spec);
         }
-        ensure!(manifest.schema == 1 && manifest.source_build.is_none(), "unsupported language manifest source/schema");
+        ensure!(manifest.schema == 4 && manifest.source_build.is_none() && manifest.artifact.is_none(), "unsupported language manifest source/schema");
         let Some((version, _build, target, flavor)) =
             crate::plugins::core::python::native::pbs_filename(&manifest.filename)?
         else {
@@ -227,7 +227,6 @@ impl LanguageRepository {
         };
         let platform = crate::lockfile::PlatformInfo {
             url: Some(manifest.source.clone()),
-            checksum: Some(manifest.artifact.replacen('-', ":", 1)),
             ..Default::default()
         };
         let plan = crate::plugins::core::python::native::pipeline::RuntimeInstallPlan::from_locked(
@@ -722,6 +721,55 @@ pub(crate) struct LanguageBuildOwner {
     pub(super) retain_allocation: Cell<bool>,
 }
 impl LanguageBuildOwner {
+    pub(super) fn reopen_prepared(
+        context: &OperationContext,
+        record: &super::publication::PreparedLanguageRecord,
+    ) -> Result<Self> {
+        let manifest = &record.manifest;
+        let spec = LanguageRepository::spec_from_manifest(manifest)?;
+        let path = context.requested_data_root().join("languages");
+        let writer = Arc::new(StoreWriter::open_existing(
+            &path, uid(), RootLimits::default(), context.policy().deadline,
+        )?);
+        ensure!(FileIdentity::of(writer.root_handle())? == record.store.file_identity()
+            && FileIdentity::of(writer.build_handle())? == record.build.file_identity(),
+            "PendingRecovery: original language store changed");
+        let lock = StableLock::open_existing(writer.build_handle(),
+            &format!("{}.lock", spec.key().filename()), uid(), manifest.lock.file_identity())?;
+        let held = lock.acquire(LeaseMode::Exclusive, context.policy().deadline)?;
+        let allocation = open_directory(writer.root_handle(), spec.key().filename().as_str())?;
+        let root = open_directory(&allocation, "payload")?;
+        ensure!(FileIdentity::of(&allocation)? == manifest.allocation.file_identity()
+            && FileIdentity::of(&root)? == manifest.payload.file_identity(),
+            "PendingRecovery: original language allocation changed");
+        let mut entries = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for entry in manifest.inventory.entries() {
+            let (kind, target) = match &entry.kind {
+                TreeInventoryKind::Directory => (EntryKind::Directory, None),
+                TreeInventoryKind::Symlink { target } => (EntryKind::Symlink, Some(target.clone())),
+                TreeInventoryKind::File { size, sha256 } => {
+                    files.insert(entry.relative.clone(), WrittenFile { size: *size, sha256: *sha256 });
+                    (EntryKind::File, None)
+                }
+            };
+            entries.insert(entry.relative.clone(), OwnedEntry {
+                identity: FileIdentity { device: entry.identity[0] as _, inode: entry.identity[1] as _ },
+                kind, mode: entry.mode, target, explicit_directory: true,
+            });
+        }
+        let owner = Self {
+            native_cleanup: Default::default(), context: context.clone(), writer,
+            path: path.join(spec.key().filename()).join("payload"), spec,
+            allocation, root, lock, held, entries, files: RefCell::new(files),
+            limits: PrefixInventoryLimits::default(), path_bytes: 0, file_count: 0,
+            directory_count: 0, total_bytes: Cell::new(0), poisoned: Cell::new(false),
+            retain_allocation: Cell::new(true),
+        };
+        super::publication::validate_manifest_location(manifest, owner.final_path())?;
+        owner.checkpoint()?;
+        Ok(owner)
+    }
     pub(crate) fn native_cleanup_owner(&self) -> pakro_util::native_build::NativeWorkspaceOwnership { self.native_cleanup.clone() }
     pub(crate) fn final_path(&self) -> &Path {
         &self.path
@@ -770,9 +818,13 @@ impl LanguageBuildOwner {
     }
     pub(crate) fn check_artifact(&self, artifact: &VerifiedArtifact) -> Result<()> {
         self.checkpoint()?;
+        let source = self
+            .spec
+            .plan
+            .verified_source()
+            .context("reserved language does not bind a verified artifact digest")?;
         ensure!(
-            artifact.filename() == self.spec.plan.source().filename()
-                && artifact.digest() == self.spec.plan.source().digest(),
+            artifact.filename() == source.filename() && artifact.digest() == source.digest(),
             "verified artifact differs from the reserved language"
         );
         Ok(())

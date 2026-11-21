@@ -31,14 +31,12 @@ fn context_for(settings: &Settings, registry: &pakro_index::python_source::Pytho
 async fn actual_language(context: &OperationContext) -> LanguageLease {
     let archive = PathBuf::from(std::env::var_os("PAKRO_TEST_PYTHON_ARCHIVE").expect("a real official PBS archive is required"));
     let filename = archive.file_name().unwrap().to_str().unwrap().to_owned();
-    let digest = std::env::var("PAKRO_TEST_PYTHON_SHA256").expect("the official PBS SHA256 is required");
-    let digest: pakro_store::Digest = format!("sha256-{digest}").parse().unwrap();
     let url = std::env::var("PAKRO_TEST_PYTHON_URL").expect("the official PBS release URL is required");
     let (version, _, target, flavor) = crate::plugins::core::python::native::pbs_filename(&filename).unwrap().expect("runtime input must be an actual supported PBS archive");
-    let platform = crate::lockfile::PlatformInfo { url: Some(url), checksum: Some(digest.to_string().replacen('-', ":", 1)), ..Default::default() };
+    let platform = crate::lockfile::PlatformInfo { url: Some(url), ..Default::default() };
     let spec = LanguageInstallSpec::from_plan(&RuntimeInstallPlan::from_locked(&version, &target, flavor, &platform).unwrap(), false).unwrap();
     crate::programs::install::runtime::prepare_language(&spec, context, || async {
-        crate::artifact_snapshot::spool_verified_reader(std::fs::File::open(&archive)?, &filename, digest, 128 * 1024 * 1024, context.requested_cache_root())
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(std::fs::File::open(&archive)?, &filename, 128 * 1024 * 1024, context.requested_cache_root())
     }).await.unwrap()
 }
 

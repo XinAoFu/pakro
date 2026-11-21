@@ -130,24 +130,11 @@ impl Fixture {
 
     fn plan(&self, pypy: bool) -> RuntimeInstallPlan {
         let target = RuntimeArchiveTarget::new("aarch64", RuntimePlatform::Macos).unwrap();
-        let digest = Digest::from_sha256_bytes(&fs::read(&self.archive).unwrap());
         let releases = if pypy {
-            let checksums = PYPY_CHECKSUMS.replace(
-                "c10baeae4a61063a1183c4ee4e8324765ba736a3980323654efb31e79f1514db",
-                &digest.hex(),
-            );
-            parse_pypy_releases(
-                &serde_json::from_str(PYPY_FIXTURE).unwrap(),
-                &checksums,
-                &target,
-            )
-            .unwrap()
+            parse_pypy_releases(&serde_json::from_str(PYPY_FIXTURE).unwrap(), &target).unwrap()
         } else {
-            let mut raw: Value = serde_json::from_str(PBS_FIXTURE).unwrap();
-            for asset in raw[0]["assets"].as_array_mut().unwrap() {
-                asset["digest"] = json!(format!("sha256:{}", digest.hex()));
-            }
-            parse_pbs_releases(&raw, &target, RuntimeFlavor::InstallOnly, &BTreeMap::new()).unwrap()
+            let raw: Value = serde_json::from_str(PBS_FIXTURE).unwrap();
+            parse_pbs_releases(&raw, &target, RuntimeFlavor::InstallOnly).unwrap()
         };
         RuntimeInstallPlan::from_release(&releases[0])
     }
@@ -232,10 +219,9 @@ async fn install_with_timeout(
         eyre::bail!("fixture unexpectedly reused content")
     };
     fixture.install.replace(owner.final_path().to_path_buf());
-    let mut archive = crate::artifact_snapshot::spool_verified_reader(
+    let mut archive = crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
         fs::File::open(&fixture.archive)?,
-        plan.source().filename(),
-        plan.source().digest(),
+        plan.filename(),
         1024 * 1024,
         context.requested_cache_root(),
     )?;
@@ -391,7 +377,7 @@ async fn an_escaping_bin_or_interpreter_link_cannot_start_an_outside_process() {
             && (text.contains("symlink")
                 || text.contains("traversal")
                 || text.contains("absolute archive path"));
-        let owned_link_rejection = text.contains("extracting verified Python runtime archive")
+        let owned_link_rejection = text.contains("extracting Python runtime archive")
             && text.contains("language link target is not relative");
         assert!(
             containment_error || unsafe_archive_link || owned_link_rejection,
@@ -502,7 +488,7 @@ async fn malformed_archive_returns_an_extraction_error_without_a_process() {
         .unwrap_err();
     let text = format!("{error:#}");
     assert!(
-        text.contains("extracting verified Python runtime archive"),
+        text.contains("extracting Python runtime archive"),
         "{text}"
     );
     assert!(text.contains("gzip"), "{text}");
@@ -546,10 +532,9 @@ async fn the_fixed_probe_timeout_is_propagated() {
     };
     fixture.install.replace(owner.final_path().to_path_buf());
     let deadline = tokio::time::Instant::from_std(owner.deadline());
-    let mut archive = crate::artifact_snapshot::spool_verified_reader(
+    let mut archive = crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
         fs::File::open(&fixture.archive).unwrap(),
-        plan.source().filename(),
-        plan.source().digest(),
+        plan.filename(),
         1024 * 1024,
         context.requested_cache_root(),
     )

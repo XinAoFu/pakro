@@ -86,7 +86,7 @@ pub(crate) fn archive_triple(target: &RuntimeArchiveTarget) -> String {
 }
 pub(crate) fn install_spec_for(
     version: &str,
-    bytes: &[u8],
+    _bytes: &[u8],
     target: &RuntimeArchiveTarget,
     build: &str,
 ) -> LanguageInstallSpec {
@@ -96,7 +96,6 @@ pub(crate) fn install_spec_for(
     );
     let plan = RuntimeInstallPlan::from_locked(version, target, RuntimeFlavor::InstallOnly, &PlatformInfo {
         url: Some(format!("https://github.com/astral-sh/python-build-standalone/releases/download/{build}/{filename}")),
-        checksum: Some(Digest::from_sha256_bytes(bytes).to_string().replacen('-', ":", 1)),
         ..Default::default()
     }).unwrap();
     LanguageInstallSpec::from_plan(&plan, false).unwrap()
@@ -354,10 +353,9 @@ pub(crate) async fn prepare(
     bytes: &[u8],
 ) -> Result<LanguageLease> {
     prepare_language(spec, context, || async {
-        spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             bytes,
-            spec.plan().source().filename(),
-            spec.plan().source().digest(),
+            spec.plan().filename(),
             1024 * 1024,
             context.requested_cache_root(),
         )
@@ -467,10 +465,9 @@ fn r06_process_helper() {
                     b"one publisher",
                 )
                 .unwrap();
-                spool_verified_reader(
+                crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
                     bytes.as_slice(),
                     FILENAME,
-                    spec.plan().source().digest(),
                     1024 * 1024,
                     context.requested_cache_root(),
                 )
@@ -563,10 +560,10 @@ async fn r06_bad_archive_never_becomes_ready() {
     let error = prepare(&spec, &context, b"wrong bytes")
         .await
         .err()
-        .expect("wrong digest must fail");
+        .expect("corrupt archive must fail extraction");
     assert!(
-        format!("{error:#}").contains("digest"),
-        "expected actual digest verification: {error:#}"
+        format!("{error:#}").contains("extracting"),
+        "expected archive extraction failure: {error:#}"
     );
     assert!(
         LanguageRepository::open_readonly(&context)
@@ -1001,10 +998,9 @@ async fn r06_failure_after_manifest_cas_preserves_the_published_payload() {
     let spec = f.spec();
     let context = f.context();
     let mut owner = reserve(&f);
-    let mut artifact = spool_verified_reader(
+    let mut artifact = crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
         f.bytes.as_slice(),
         FILENAME,
-        spec.plan().source().digest(),
         1024 * 1024,
         context.requested_cache_root(),
     )
@@ -1121,22 +1117,14 @@ async fn r06_equivalent_official_url_spellings_reuse_the_same_language_key() {
             literal.plan().target(),
             literal.plan().flavor(),
             &PlatformInfo {
-                url: Some(literal.plan().source().url().as_str().replace('+', "%2B")),
-                checksum: Some(
-                    literal
-                        .plan()
-                        .source()
-                        .digest()
-                        .to_string()
-                        .replacen('-', ":", 1),
-                ),
+                url: Some(literal.plan().url().as_str().replace('+', "%2B")),
                 ..Default::default()
             },
         )
         .unwrap();
         let encoded = LanguageInstallSpec::from_plan(&encoded_plan, false).unwrap();
         assert_eq!(literal.key(), encoded.key());
-        assert_ne!(literal.plan().source().url(), encoded.plan().source().url());
+        assert_ne!(literal.plan().url(), encoded.plan().url());
         let (first, second) = if encoded_first {
             (&encoded, &literal)
         } else {

@@ -269,6 +269,7 @@ impl EnvironmentStore {
                     tainted: false,
                     discarded: false,
                     workspace_cleanup: false,
+                    script_owner: None,
                     journal_retained: false,
                     recovery: None,
                     ownership: observer::OwnershipRegistration::Unbound,
@@ -398,6 +399,35 @@ struct Recovery {
     path: PathBuf,
 }
 
+#[cfg(unix)]
+/// Sync the already verified owned tree before a shared catalog publication.
+pub(crate) fn sync_shared_inventory(
+    root: &impl verify::InventoryRoot,
+    inventory: &verify::TreeInventory,
+) -> Result<()> {
+    root.check_binding()?;
+    let entries = inventory.entries().iter().map(|entry| (entry.relative.as_path(), entry))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for entry in inventory.entries().iter().rev() {
+        if matches!(entry.kind, verify::TreeInventoryKind::Symlink { .. }) { continue; }
+        let mut parent = root.root_file().try_clone()?;
+        let mut relative = PathBuf::new();
+        for part in entry.relative.parent().expect("inventory path has a parent").components() {
+            relative.push(part.as_os_str());
+            parent = open_directory(&parent, part.as_os_str())?;
+            let expected = entries[relative.as_path()].identity;
+            ensure!(FileIdentity::of(&parent)? == FileIdentity {
+                device: expected[0] as _, inode: expected[1] as _,
+            }, "shared directory changed before durability sync");
+        }
+        let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+            | if matches!(entry.kind, verify::TreeInventoryKind::Directory) { OFlag::O_DIRECTORY } else { OFlag::empty() };
+        File::from(openat(&parent, entry.relative.file_name().expect("verified inventory path"), flags, Mode::empty())?).sync_all()?;
+    }
+    root.root_file().sync_all()?;
+    root.check_binding()
+}
+
 #[derive(Debug)]
 pub(crate) struct UnpublishedPrefix {
     final_path: PathBuf,
@@ -417,6 +447,7 @@ pub(crate) struct UnpublishedPrefix {
     #[cfg(unix)]
     discarded: bool,
     workspace_cleanup: bool,
+    script_owner: Option<pakro_util::native_build::NativeWorkspaceOwnership>,
     journal_retained: bool,
     #[cfg(unix)]
     recovery: Option<Recovery>,
@@ -465,6 +496,56 @@ impl SharedPublishedPrefix {
 }
 
 impl UnpublishedPrefix {
+    pub(crate) fn script_owner(&mut self) -> pakro_util::native_build::NativeWorkspaceOwnership {
+        let owner = pakro_util::native_build::NativeWorkspaceOwnership::default();
+        self.script_owner = Some(owner.clone());
+        owner
+    }
+
+    /// Observe files produced by the stopped script in this owned, unpublished directory.
+    /// The watcher retains failure cleanup responsibility until the caller accepts the result.
+    pub(crate) fn record_script_output(&mut self, normalize_directories: bool) -> Result<verify::TreeInventory> {
+        struct ScriptRoot<'a>(&'a UnpublishedPrefix);
+        impl verify::InventoryRoot for ScriptRoot<'_> {
+            fn root_file(&self) -> &File { &self.0.binding.root }
+            fn root_path(&self) -> &Path { &self.0.final_path }
+            fn allocation_id(&self) -> &str { &self.0.allocation_id }
+            fn expected_uid(&self) -> u32 { self.0.expected_uid }
+            fn check_binding(&self) -> Result<()> { self.0.check_namespace() }
+        }
+        let mut inventory = verify::observe_tree_inventory(&ScriptRoot(self), verify::PrefixInventoryLimits::default())?;
+        self.entries.clear();
+        self.written_bytes = 0;
+        for entry in inventory.entries() {
+            let kind = match entry.kind {
+                verify::TreeInventoryKind::Directory => EntryKind::Directory,
+                verify::TreeInventoryKind::Symlink { .. } => EntryKind::Symlink,
+                verify::TreeInventoryKind::File { size, .. } => {
+                    self.written_bytes += size;
+                    EntryKind::File
+                }
+            };
+            self.entries.insert(entry.relative.clone(), TrackedEntry {
+                identity: FileIdentity { device: entry.identity[0] as _, inode: entry.identity[1] as _ },
+                kind,
+            });
+        }
+        if normalize_directories {
+            for entry in inventory.entries().iter().filter(|entry|
+                matches!(entry.kind, verify::TreeInventoryKind::Directory) && entry.mode != 0o755) {
+                let parent = self.open_owned_parent(&entry.relative)?;
+                let directory = open_directory(&parent, entry.relative.file_name().expect("observed directory"))?;
+                let expected = FileIdentity { device: entry.identity[0] as _, inode: entry.identity[1] as _ };
+                ensure!(FileIdentity::of(&directory)? == expected, "script directory identity changed before permission update");
+                fchmod(&directory, Mode::from_bits_truncate(0o755))?;
+            }
+            fchmod(&self.binding.root, Mode::from_bits_truncate(0o700))?;
+            self.check_namespace()?;
+            inventory = inventory.with_script_directory_modes();
+        }
+        Ok(inventory)
+    }
+
     /// Native dependency environments share the enclosing source workspace's
     /// watcher lifetime; their destructor must never race its process cleanup.
     pub(crate) fn delegate_cleanup_to_workspace(&mut self, workspace: &Path) -> Result<()> {
@@ -544,6 +625,8 @@ impl UnpublishedPrefix {
                 == *inventory,
             "shared publication inventory changed"
         );
+        sync_shared_inventory(&self, inventory)?;
+        self.binding.store_root.sync_all()?;
         let mut control = self
             .binding
             .kernel
@@ -794,7 +877,6 @@ impl UnpublishedPrefix {
                         kind: EntryKind::File,
                     },
                 );
-                parent.sync_all()?;
                 if operation.is_some() {
                     checkpoint(observer::CreationCheckpoint::CreatedActual)?;
                 }
@@ -1173,7 +1255,8 @@ impl UnpublishedPrefix {
 
 impl Drop for UnpublishedPrefix {
     fn drop(&mut self) {
-        if !self.workspace_cleanup && !self.journal_retained {
+        if !self.workspace_cleanup && !self.journal_retained
+            && !self.script_owner.as_ref().is_some_and(|owner| owner.is_delegated()) {
             let _ = self.discard();
         }
     }
@@ -1319,7 +1402,6 @@ impl PrefixFile<'_> {
                 &self.file,
                 Mode::from_bits_truncate(self.mode as nix::libc::mode_t),
             )?;
-            self.file.sync_all()?;
             let metadata = self.file.metadata()?;
             ensure!(
                 metadata.is_file()

@@ -4,31 +4,12 @@ use std::future::Future;
 
 use eyre::Result;
 
-use crate::artifact_snapshot::VerifiedArtifact;
 use crate::libraries::language::lease::LanguageLease;
 use crate::libraries::language::publication::{publish_language, verify_language};
 use crate::libraries::language::repository::LanguageInstallSpec;
 use crate::libraries::language::repository::{LanguageRepository, LanguageReservation};
+use crate::plugins::core::python::native::artifact::NativeArchive;
 use crate::programs::shared::context::OperationContext;
-
-/// Revalidation is considered only while an existing instance's SH is held.
-pub(crate) async fn prepare_language_with_revalidation<S, F, Fut>(
-    spec: &LanguageInstallSpec,
-    context: &OperationContext,
-    revalidate: S,
-    acquire: F,
-) -> Result<LanguageLease>
-where
-    S: FnOnce() -> Result<bool>,
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<VerifiedArtifact>>,
-{
-    let cancelled_on_drop = context.cancellation_token().drop_guard();
-    let result = prepare_language_inner(spec, context, revalidate, acquire).await;
-    // Normal errors permit read-only inspection; abandonment revokes workers.
-    cancelled_on_drop.disarm();
-    result
-}
 
 /// The acquisition closure is invoked only after the shared key is reserved.
 pub(crate) async fn prepare_language<F, Fut>(
@@ -38,19 +19,23 @@ pub(crate) async fn prepare_language<F, Fut>(
 ) -> Result<LanguageLease>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<VerifiedArtifact>>,
+    Fut: Future<Output = Result<NativeArchive>>,
 {
-    prepare_language_with_revalidation(spec, context, || Ok(false), acquire).await
+    let cancelled_on_drop = context.cancellation_token().drop_guard();
+    let result = prepare_language_inner(spec, context, acquire).await;
+    // Normal errors permit read-only inspection; abandonment revokes workers.
+    cancelled_on_drop.disarm();
+    result
 }
 
 async fn acquire_for_language<F, Fut>(
     spec: &LanguageInstallSpec,
     context: &OperationContext,
     acquire: F,
-) -> Result<VerifiedArtifact>
+) -> Result<NativeArchive>
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<VerifiedArtifact>>,
+    Fut: Future<Output = Result<NativeArchive>>,
 {
     context.checkpoint()?;
     let cancellation = context.cancellation_token();
@@ -60,23 +45,20 @@ where
     };
     context.checkpoint()?;
     eyre::ensure!(
-        artifact.digest() == spec.plan().source().digest()
-            && artifact.filename() == spec.plan().source().filename(),
-        "verified runtime artifact differs from the selected language spec"
+        artifact.filename() == spec.plan().filename(),
+        "runtime archive differs from the selected language spec"
     );
     Ok(artifact)
 }
 
-async fn prepare_language_inner<S, F, Fut>(
+async fn prepare_language_inner<F, Fut>(
     spec: &LanguageInstallSpec,
     context: &OperationContext,
-    revalidate: S,
     acquire: F,
 ) -> Result<LanguageLease>
 where
-    S: FnOnce() -> Result<bool>,
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<VerifiedArtifact>>,
+    Fut: Future<Output = Result<NativeArchive>>,
 {
     context.checkpoint()?;
     let operation = context.clone();
@@ -95,10 +77,6 @@ where
     context.checkpoint()?;
     let mut owner = match reservation {
         LanguageReservation::Existing(existing) => {
-            if revalidate()? {
-                let _artifact = acquire_for_language(spec, context, acquire).await?;
-                existing.check_binding()?;
-            }
             context.checkpoint()?;
             return Ok(existing);
         }

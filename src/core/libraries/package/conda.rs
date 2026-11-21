@@ -69,16 +69,15 @@ pub(crate) fn package_key(record: &RepoDataRecord, records: &[RepoDataRecord]) -
     Ok(hash.finalize().into())
 }
 
-/// Publish the unmodified verified archive under the existing package store.
-/// Dependency and optional language leases remain held until Ready publication.
-pub(crate) fn publish_conda_package(
+/// Prepare the verified archive and its fixed dependency declarations.
+/// The installation coordinator retains every group owner through publication.
+pub(crate) fn prepare_conda_package(
     context: &OperationContext,
     artifact: &mut VerifiedArtifact,
     tree: &CondaTree,
     records: &[RepoDataRecord],
-    dependencies: &[PackageLease],
-    language: Option<&LanguageLease>,
-) -> Result<PackageLease> {
+    language: &crate::libraries::language::repository::LanguageInstallSpec,
+) -> Result<PreparedCondaPackage> {
     context.checkpoint()?;
     ensure!(
         context.policy().writes.libraries,
@@ -100,14 +99,6 @@ pub(crate) fn publish_conda_package(
             && artifact.size() == size,
         "verified Conda artifact differs from its extracted record"
     );
-    let mut dependency_keys = Vec::with_capacity(dependencies.len());
-    for dependency in dependencies {
-        dependency.ensure_library_context(context)?;
-        dependency.check_binding()?;
-        dependency_keys.push(dependency.manifest().key());
-    }
-    dependency_keys.sort_unstable();
-    dependency_keys.dedup();
     let mut required = Vec::new();
     let mut requires_python = false;
     for dependency in &record.package_record.depends {
@@ -130,10 +121,8 @@ pub(crate) fn publish_conda_package(
             requires_python = true;
             let selected_plan = crate::plugins::core::python::native::pipeline::RuntimeInstallPlan::from_conda_record(selected)?;
             ensure!(
-                language.is_some_and(
-                    |lease| lease.spec().plan().conda_record() == selected_plan.conda_record()
-                ),
-                "Conda package requires its selected Python before publication"
+                language.plan().conda_record() == selected_plan.conda_record(),
+                "Conda package differs from its selected Python"
             );
         } else {
             required.push(package_key(selected, records)?);
@@ -141,42 +130,20 @@ pub(crate) fn publish_conda_package(
     }
     required.sort_unstable();
     required.dedup();
-    ensure!(
-        required == dependency_keys,
-        "Conda package dependencies differ from the selected graph"
-    );
-    ensure!(
-        requires_python == language.is_some(),
-        "Conda package has a missing or unexpected Python dependency"
-    );
-    if let Some(language) = language {
-        language.ensure_library_context(context)?;
-        language.check_binding()?;
-    }
-    let language_key = language.map(|language| language.key().fingerprint());
+    let language_key = requires_python.then(|| language.key().fingerprint());
     let facts = PackageFacts {
         key: package_key(record, records)?,
         name: record.package_record.name.as_normalized().to_owned(),
         version: record.package_record.version.to_string(),
         artifact: artifact.digest().to_string(),
         source: record_source(record)?,
-        dependencies: dependency_keys,
+        dependencies: required,
     };
     let target = if language_key.is_none() {
         Some(record.package_record.subdir.clone())
     } else {
         None
     };
-    if let Some(existing) = acquire_package(context, facts.key)? {
-        ensure!(
-            existing.manifest().facts == facts
-                && existing.manifest().language == language_key
-                && existing.manifest().target == target
-                && existing.manifest().filename == artifact.filename(),
-            "existing Conda package differs from its locked source or dependencies"
-        );
-        return Ok(existing);
-    }
     let store = EnvironmentStore::open_shared_writer(
         &manifest::store_path(context),
         super::lease::uid(),
@@ -231,40 +198,21 @@ pub(crate) fn publish_conda_package(
         filename: artifact.filename().into(),
         storage,
     };
-    for dependency in dependencies {
-        dependency.check_binding()?;
+    Ok(PreparedCondaPackage { prefix, manifest })
+}
+
+pub(crate) struct PreparedCondaPackage {
+    pub(crate) prefix: crate::packages::python_environment::prefix::UnpublishedPrefix,
+    pub(crate) manifest: PackageManifest,
+}
+impl PreparedCondaPackage {
+    pub(crate) fn publish(self) -> Result<crate::packages::python_environment::prefix::SharedPublishedPrefix> {
+        self.prefix.publish_shared(
+            &manifest::package_name(&self.manifest.key()),
+            &serde_json::to_vec(&self.manifest)?,
+            &self.manifest.storage.inventory,
+        )
     }
-    if let Some(language) = language {
-        language.check_binding()?;
-    }
-    match prefix.publish_shared(
-        &manifest::package_name(&facts.key),
-        &serde_json::to_vec(&manifest)?,
-        &manifest.storage.inventory,
-    ) {
-        Ok(guard) => drop(guard),
-        Err(error)
-            if error
-                .is::<crate::packages::python_environment::prefix::SharedPublicationConflict>() => {
-        }
-        Err(error) => return Err(error),
-    }
-    let lease =
-        acquire_package(context, facts.key)?.context("published Conda package is missing")?;
-    ensure!(
-        lease.manifest().facts == facts
-            && lease.manifest().language == language_key
-            && lease.manifest().target == manifest.target
-            && lease.manifest().filename == artifact.filename(),
-        "published Conda package differs from the locked source or dependencies"
-    );
-    for dependency in dependencies {
-        dependency.check_binding()?;
-    }
-    if let Some(language) = language {
-        language.check_binding()?;
-    }
-    Ok(lease)
 }
 
 /// Recreate a private verified artifact from the held package without network.
@@ -311,7 +259,7 @@ pub(crate) fn acquire_conda_layout(
     graph: [u8; 32],
 ) -> Result<Option<LayoutLease>> {
     language.ensure_library_context(context)?;
-    for recipe in [6, 5] {
+    for recipe in [7] {
         let key = super::layouts::layout_key_for(recipe, language.key().fingerprint(), graph)?;
         if let Some(layout) = acquire_layout(context, key)? {
             return Ok(Some(layout));
@@ -351,6 +299,14 @@ fn reserve_layout_entry(
     Ok(())
 }
 
+fn reserve_command(commands: &mut BTreeMap<String, String>, name: &str, source: String) -> Result<()> {
+    let folded = name.nfkc().flat_map(char::to_lowercase).collect::<String>();
+    if let Some(previous) = commands.insert(folded, source.clone()) {
+        eyre::bail!("Conda command {name} is provided by both {previous} and {source}");
+    }
+    Ok(())
+}
+
 fn copy_layout_file(
     context: &OperationContext,
     prefix: &mut crate::packages::python_environment::prefix::UnpublishedPrefix,
@@ -382,48 +338,6 @@ fn copy_layout_file(
         size,
         mode,
     })
-}
-
-fn populate_script_stage(
-    context: &OperationContext,
-    prefix: &crate::packages::python_environment::prefix::UnpublishedPrefix,
-    inventory: &crate::packages::python_environment::prefix::verify::TreeInventory,
-    target: &Path,
-) -> Result<()> {
-    use crate::packages::python_environment::prefix::verify::TreeInventoryKind;
-    prefix.check_binding()?;
-    for entry in inventory.entries() {
-        context.checkpoint()?;
-        let destination = target.join(&entry.relative);
-        match &entry.kind {
-            TreeInventoryKind::Directory => std::fs::create_dir(&destination)?,
-            TreeInventoryKind::Symlink { target } => {
-                std::os::unix::fs::symlink(target, &destination)?
-            }
-            TreeInventoryKind::File { size, sha256 } => {
-                let source = prefix.final_path().join(&entry.relative);
-                ensure!(
-                    std::fs::copy(&source, &destination)? == *size,
-                    "Conda script input size changed"
-                );
-                let mut input = std::fs::File::open(&destination)?;
-                let mut digest = Sha256::new();
-                let mut bytes = [0u8; 65536];
-                loop {
-                    let count = input.read(&mut bytes)?;
-                    if count == 0 {
-                        break;
-                    }
-                    digest.update(&bytes[..count]);
-                }
-                ensure!(
-                    <[u8; 32]>::from(digest.finalize()) == *sha256,
-                    "Conda script input changed"
-                );
-            }
-        }
-    }
-    prefix.check_binding()
 }
 
 /// Build the shared startup layout from selected, held Conda package sources.
@@ -461,7 +375,7 @@ pub(crate) async fn prepare_conda_layout(
             "Conda package target differs from its selected Python"
         );
     }
-    let key = super::layouts::layout_key_for(6, language.key().fingerprint(), graph)?;
+    let key = super::layouts::layout_key_for(7, language.key().fingerprint(), graph)?;
     if let Some(existing) = acquire_layout_with_held_inputs(context, key, language, &held)? {
         return Ok(existing);
     }
@@ -480,18 +394,13 @@ pub(crate) async fn prepare_conda_layout(
         .iter()
         .filter(|(_, tree)| tree.post_link().is_some())
         .collect();
-    let script_names = projected.iter().flat_map(|(_, tree)| {
-        let name = tree.record().package_record.name.as_normalized();
-        tree.activation_scripts().into_iter().chain(tree.post_link())
-            .map(move |path| format!("{name}:{}", path.display()))
-    }).collect::<Vec<_>>().join(", ");
     let mut activation = Vec::new();
     for (_, tree) in projected {
         let scripts = tree.activation_scripts();
         if scripts.is_empty() {
             continue;
         }
-        let active = scripts
+        let mut active = scripts
             .iter()
             .filter(|path| {
                 path.starts_with("etc/conda/activate.d")
@@ -499,7 +408,7 @@ pub(crate) async fn prepare_conda_layout(
             })
             .copied()
             .collect::<Vec<_>>();
-        let inactive = scripts
+        let mut inactive = scripts
             .iter()
             .filter(|path| {
                 path.starts_with("etc/conda/deactivate.d")
@@ -508,62 +417,24 @@ pub(crate) async fn prepare_conda_layout(
             .copied()
             .collect::<Vec<_>>();
         ensure!(
-            active.len() == 1 && inactive.len() == 1,
-            "Conda package {} scripts [{}]: expected one .sh activation and one .sh deactivation script; found {} activation and {} deactivation scripts",
+            !active.is_empty() || !inactive.is_empty(),
+            "Conda package {} scripts [{}]: no supported .sh environment script; found {} activation and {} deactivation scripts",
             tree.record().package_record.name.as_normalized(),
             scripts.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "),
             active.len(), inactive.len()
         );
         let name = tree.record().package_record.name.as_normalized();
-        if scripts.iter().any(|path| path.extension().is_some_and(|ext| ext == "fish" || ext == "csh")) {
-            log::warn!("包 {name} 的 fish/csh 版本脚本不会执行");
-        }
-        activation.push((name, active[0], inactive[0]));
+        active.sort();
+        inactive.sort();
+        let ignored_shells = scripts.iter().any(|path| path.extension().is_some_and(|ext| ext == "fish" || ext == "csh"));
+        activation.push((name, active, inactive, ignored_shells));
     }
-    ensure!(
-        activation.len() <= 1,
-        "Conda scripts [{script_names}]: only one package with activation/deactivation scripts is supported per project"
-    );
-    ensure!(
-        activation.is_empty() || scripted.is_empty(),
-        "Conda scripts [{script_names}]: activation/deactivation cannot be combined with post-link"
-    );
-    ensure!(
-        scripted.is_empty() || (scripted.len() == 1 && projected.len() == 1),
-        "Conda scripts [{script_names}]: post-link requires one independent project package; found {} project packages",
-        projected.len()
-    );
-    if let Some((_, tree)) = scripted.first() {
-        ensure!(
-            held.iter()
-                .all(|package| package.manifest().conda.is_some()),
-            "Conda package {} script {}: post-link with PyPI packages is not supported",
-            tree.record().package_record.name.as_normalized(), tree.post_link().unwrap().display()
-        );
-        for dependency in &tree.record().package_record.depends {
-            let spec = MatchSpec::from_str(dependency, ParseStrictness::Lenient)?;
-            ensure!(
-                spec.name
-                    .as_exact()
-                    .is_some_and(|name| name.as_normalized().starts_with("__")),
-                "Conda package {} script {}: post-link dependency {dependency} is not supported; only virtual platform requirements are allowed",
-                tree.record().package_record.name.as_normalized(), tree.post_link().unwrap().display()
-            );
-        }
-    }
-    let mut scripted_destination = if scripted.is_empty() && activation.is_empty() {
-        None
-    } else {
-        Some(store.allocate()?)
-    };
-    let final_prefix = scripted_destination.as_ref().map_or_else(
-        || prefix.final_path().to_owned(),
-        |final_owner| final_owner.final_path().to_owned(),
-    );
+    let final_prefix = prefix.final_path().to_owned();
     let mut expected = Vec::new();
     let mut expected_links = Vec::new();
     let mut expected_directories = BTreeSet::new();
     let mut used = BTreeMap::new();
+    let mut commands = BTreeMap::new();
     let mut projected_keys = BTreeSet::new();
     let platform_site = std::path::PathBuf::from(format!(
         "lib/python{}/site-packages",
@@ -587,10 +458,37 @@ pub(crate) async fn prepare_conda_layout(
             .to_str()
             .context("Conda layout path is not UTF-8")?;
         for entry in &tree.paths().paths {
+            let command = noarch.then(|| entry.relative_path.strip_prefix("python-scripts").ok()).flatten();
             ensure!(
-                !noarch || entry.relative_path.starts_with("site-packages"),
-                "Conda noarch scripts or non-site-packages members are not supported yet"
+                !noarch || entry.relative_path.starts_with("site-packages")
+                    || command.is_some_and(|name| name.components().count() == 1 && entry.path_type == PathType::HardLink),
+                "Conda package {} noarch member {} is not supported: only site-packages and python-scripts/<name> are supported",
+                package.manifest().name(), entry.relative_path.display()
             );
+            if let Some(command) = command {
+                let name = command.to_str().context("Conda command name is not UTF-8")?;
+                let source = format!("package {}: {}", package.manifest().name(), entry.relative_path.display());
+                reserve_command(&mut commands, name, source.clone())?;
+                let bytes = std::fs::read(tree.root().join(&entry.relative_path))?;
+                let text = std::str::from_utf8(&bytes).map_err(|_| eyre::eyre!("{source}: non-text Python script is not supported"))?;
+                ensure!(!text.contains('\0') && text.lines().next().is_some_and(|line| line.starts_with("#!") && line.contains("python")),
+                    "{source}: only text Python scripts are supported");
+                let hidden = Path::new("bin").join(format!(".pakro-conda-script-{name}"));
+                reserve_layout_path(&mut used, &hidden)?;
+                let copied = copy_layout_file(context, &mut prefix, &hidden, bytes.as_slice(), 0o644)?;
+                expected.push(PrefixExpectedFile {
+                    sha256: entry.sha256.map(Into::into).unwrap_or(copied.sha256),
+                    size: entry.size_in_bytes.unwrap_or(copied.size),
+                    ..copied
+                });
+                let path = Path::new("bin").join(name);
+                reserve_layout_path(&mut used, &path)?;
+                let script = format!("#!/bin/sh\nexec {} {} \"$@\"\n",
+                    super::layouts::quote(&final_prefix.join("bin/python"))?,
+                    super::layouts::quote(&final_prefix.join(&hidden))?);
+                expected.push(super::layouts::write(&mut prefix, &path, script.as_bytes(), 0o755)?);
+                continue;
+            }
             let relative = &entry.relative_path;
             let logical_path = relative
                 .strip_prefix(&platform_site)
@@ -689,6 +587,8 @@ pub(crate) async fn prepare_conda_layout(
             let link = LinkJson::from_package_directory(tree.root())?;
             if let NoArchLinks::Python(python) = link.noarch {
                 for entry in python.entry_points {
+                    reserve_command(&mut commands, &entry.command,
+                        format!("package {}: info/link.json entry_points {}", package.manifest().name(), entry.command))?;
                     let path = Path::new("bin").join(&entry.command);
                     reserve_layout_path(&mut used, &path)?;
                     let module = serde_json::to_string(&entry.module)?;
@@ -832,42 +732,32 @@ pub(crate) async fn prepare_conda_layout(
         PrefixInventoryLimits::default(),
     )?
     .into_tree_inventory();
-    if !scripted.is_empty() || !activation.is_empty() {
-        let staged = if let Some((_, tree)) = scripted.first() {
-            crate::packages::conda_scripts::run_post_link(context, tree.record(), |target| {
-                populate_script_stage(context, &prefix, &inventory, target)
-            })
-            .await?
-        } else {
-            let (package, active, inactive) = activation[0];
-            crate::packages::conda_scripts::run_activation(context, package, active, inactive, |target| {
-                populate_script_stage(context, &prefix, &inventory, target)
-            })
-            .await?
-        };
-        let mut destination = scripted_destination
-            .take()
-            .expect("scripted destination reserved");
-        inventory = staged.import_layout(context, &mut destination)?;
-        if let Some(plan) = staged.activation() {
-            let path = Path::new("bootstrap/.pakro-conda-activation.json");
-            reserve_layout_path(&mut used, path)?;
-            expected.push(super::layouts::write(
-                &mut destination,
-                path,
-                &serde_json::to_vec(plan)?,
-                0o644,
-            )?);
-            inventory = verify_layout_inventory(
-                &destination,
-                &expected,
-                &directories,
-                &expected_links,
-                PrefixInventoryLimits::default(),
-            )?
-            .into_tree_inventory();
-        }
-        prefix = destination;
+    let runtime = Some((language.entrypoint(), language.root()));
+    for (_, tree) in scripted {
+        let result = crate::packages::conda_scripts::run_post_link(
+            context, tree.record(), &mut prefix, runtime,
+        ).await?;
+        inventory = result.inventory;
+    }
+    let mut plans = indexmap::IndexMap::new();
+    for (package, active, inactive, ignored_shells) in &activation {
+        let result = crate::packages::conda_scripts::run_activation(
+            context, package, active, inactive, &mut prefix, runtime,
+        ).await?;
+        let mut plan = result.activation().expect("observed activation").clone();
+        plan.ignored_shells = *ignored_shells;
+        plans.insert((*package).to_owned(), plan);
+        inventory = result.inventory;
+    }
+    if !plans.is_empty() {
+        let plans = crate::packages::conda_scripts::activation::ActivationPlans::Packages(plans);
+        plans.bind(prefix.final_path(), &BTreeMap::new())?;
+        let path = Path::new("bootstrap/.pakro-conda-activation.json");
+        reserve_layout_path(&mut used, path)?;
+        super::layouts::write(&mut prefix, path, &serde_json::to_vec(&plans)?, 0o644)?;
+        inventory = crate::packages::python_environment::prefix::verify::observe_tree_inventory(
+            &prefix, PrefixInventoryLimits::default(),
+        )?;
     }
     let storage = storage_with_inventory(&prefix, key, inventory)?;
     let value = LayoutManifest {
@@ -878,7 +768,7 @@ pub(crate) async fn prepare_conda_layout(
             .map(|package| package.manifest().key())
             .collect(),
         storage,
-        recipe: 6,
+        recipe: 7,
         activation: !activation.is_empty(),
         projection: None,
     };

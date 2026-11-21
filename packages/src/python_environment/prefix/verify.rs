@@ -115,6 +115,20 @@ impl TreeInventory {
         &self.inventory_sha256
     }
 
+    /// Describe chmod operations completed through the unpublished owner's
+    /// bound directory handles. Publication still observes the complete tree.
+    #[cfg(unix)]
+    pub(super) fn with_script_directory_modes(mut self) -> Self {
+        self.mode = 0o700;
+        for entry in &mut self.entries {
+            if matches!(entry.kind, TreeInventoryKind::Directory) {
+                entry.mode = 0o755;
+            }
+        }
+        self.refresh_digest();
+        self
+    }
+
     /// Describe four replacement file identities without granting any write
     /// authority. Recovery must still compare this prediction to the complete
     /// independently observed tree before publishing it.

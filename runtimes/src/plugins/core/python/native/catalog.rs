@@ -26,7 +26,7 @@
 //!   Loopback tests explicitly disable reqwest proxies on their local clients.
 //! - Keep HTTP/parser errors free of endpoint credentials, queries and bodies.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,38 +39,27 @@ use serde_json::Value;
 
 use super::{
     RuntimeArchiveTarget, RuntimeDistribution, RuntimeFlavor, RuntimePlatform, RuntimeRelease,
-    parse_pbs_releases, parse_pypy_releases, required_pbs_checksums,
+    parse_pbs_releases, parse_pypy_releases,
 };
 
 #[derive(Clone)]
 pub(in super::super) struct CatalogEndpoints {
     pbs_releases: String,
-    pbs_downloads_base: String,
     pypy_versions: String,
-    pypy_checksums: String,
 }
 
 impl CatalogEndpoints {
-    pub(in super::super) fn new(
-        pbs_releases: &str,
-        pbs_downloads_base: &str,
-        pypy_versions: &str,
-        pypy_checksums: &str,
-    ) -> Result<Self> {
+    pub(in super::super) fn new(pbs_releases: &str, pypy_versions: &str) -> Result<Self> {
         Ok(Self {
             pbs_releases: validated_endpoint(pbs_releases, false)?,
-            pbs_downloads_base: validated_endpoint(pbs_downloads_base, true)?,
             pypy_versions: validated_endpoint(pypy_versions, false)?,
-            pypy_checksums: validated_endpoint(pypy_checksums, false)?,
         })
     }
 
     pub(in super::super) fn official() -> Result<Self> {
         Self::new(
             "https://api.github.com/repositories/162334160/releases",
-            "https://github.com/astral-sh/python-build-standalone/releases/download/",
             "https://downloads.python.org/pypy/versions.json",
-            "https://pypy.org/checksums.html",
         )
     }
 }
@@ -154,9 +143,7 @@ impl RuntimeCatalog {
         let releases = self
             .fetch_pbs_pages(target, flavor, None, &mut consumed)
             .await?;
-        let raw = self
-            .complete_pbs_metadata(releases, target, flavor, &mut consumed)
-            .await?;
+        let raw = RawCatalog::Pbs { releases };
         let releases = raw.parse(target, flavor)?;
         self.publish_cache(distribution, target, flavor, raw)?;
         Ok(releases)
@@ -220,35 +207,6 @@ impl RuntimeCatalog {
         Ok(Value::Array(releases))
     }
 
-    async fn complete_pbs_metadata(
-        &self,
-        releases: Value,
-        target: &RuntimeArchiveTarget,
-        flavor: RuntimeFlavor,
-        consumed: &mut usize,
-    ) -> Result<RawCatalog> {
-        let mut release_checksums = BTreeMap::new();
-        for tag in required_pbs_checksums(&releases, target, flavor)? {
-            // The pure candidate parser validates both the date and its binding
-            // to matching archives before any checksum request is constructed.
-            ensure!(
-                tag.len() == 8 && tag.bytes().all(|byte| byte.is_ascii_digit()),
-                "invalid Python runtime catalog checksum release identity"
-            );
-            let url = catalog_url(&self.endpoints.pbs_downloads_base)?
-                .join(&format!("{tag}/SHA256SUMS"))
-                .map_err(|_| eyre::eyre!("invalid Python runtime catalog checksum endpoint"))?;
-            let (bytes, _) = self.fetch_bytes(&url, consumed).await?;
-            let text = String::from_utf8(bytes)
-                .map_err(|_| eyre::eyre!("invalid Python runtime catalog checksum encoding"))?;
-            release_checksums.insert(tag, text);
-        }
-        Ok(RawCatalog::Pbs {
-            releases,
-            release_checksums,
-        })
-    }
-
     /// Explicit exact installation scope; full version-list callers keep the
     /// original complete catalog protocol above.
     pub(in super::super) async fn pbs_releases_for_exact(
@@ -297,9 +255,7 @@ impl RuntimeCatalog {
             self.fetch_pbs_pages(target, flavor, Some(&scope), &mut consumed)
                 .await?
         };
-        let raw = self
-            .complete_pbs_metadata(releases, target, flavor, &mut consumed)
-            .await?;
+        let raw = RawCatalog::Pbs { releases };
         let releases = scope.select_releases(raw.parse(target, flavor)?)?;
         self.publish_cache_for_identity(identity, raw)?;
         Ok(releases)
@@ -324,15 +280,7 @@ impl RuntimeCatalog {
             releases.is_array(),
             "Python runtime catalog release page is not an array"
         );
-        let (bytes, _) = self
-            .fetch_bytes(&catalog_url(&self.endpoints.pypy_checksums)?, &mut consumed)
-            .await?;
-        let checksums_html = String::from_utf8(bytes)
-            .map_err(|_| eyre::eyre!("invalid Python runtime catalog checksum encoding"))?;
-        let raw = RawCatalog::PyPy {
-            releases,
-            checksums_html,
-        };
+        let raw = RawCatalog::PyPy { releases };
         let releases = raw.parse(target, flavor)?;
         self.publish_cache(distribution, target, flavor, raw)?;
         Ok(releases)
@@ -350,26 +298,14 @@ impl RuntimeCatalog {
                     flavor != RuntimeFlavor::PyPy,
                     "PyPy flavor is not a PBS archive flavor"
                 );
-                (
-                    "pbs",
-                    vec![
-                        self.endpoints.pbs_releases.clone(),
-                        self.endpoints.pbs_downloads_base.clone(),
-                    ],
-                )
+                ("pbs", vec![self.endpoints.pbs_releases.clone()])
             }
             RuntimeDistribution::PyPy => {
                 ensure!(
                     flavor == RuntimeFlavor::PyPy,
                     "invalid PyPy catalog archive flavor"
                 );
-                (
-                    "pypy",
-                    vec![
-                        self.endpoints.pypy_versions.clone(),
-                        self.endpoints.pypy_checksums.clone(),
-                    ],
-                )
+                ("pypy", vec![self.endpoints.pypy_versions.clone()])
             }
             RuntimeDistribution::CpythonSource => eyre::bail!("source CPython uses its fixed official source plan, not the precompiled release catalog"),
             RuntimeDistribution::Conda => eyre::bail!("Conda Python uses its fixed package record, not the precompiled release catalog"),
@@ -387,7 +323,7 @@ impl RuntimeCatalog {
             RuntimeFlavor::PyPy => "pypy",
         };
         Ok(CacheIdentity {
-            schema: 1,
+            schema: 2,
             distribution: distribution.into(),
             source_urls,
             architecture: target.arch().into(),
@@ -888,15 +824,9 @@ struct CachedCatalog {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "distribution", rename_all = "snake_case", deny_unknown_fields)]
 enum RawCatalog {
-    Pbs {
-        releases: Value,
-        release_checksums: BTreeMap<String, String>,
-    },
+    Pbs { releases: Value },
     #[serde(rename = "pypy")]
-    PyPy {
-        releases: Value,
-        checksums_html: String,
-    },
+    PyPy { releases: Value },
 }
 
 impl RawCatalog {
@@ -913,19 +843,13 @@ impl RawCatalog {
         flavor: RuntimeFlavor,
     ) -> Result<Vec<RuntimeRelease>> {
         match self {
-            Self::Pbs {
-                releases,
-                release_checksums,
-            } => parse_pbs_releases(releases, target, flavor, release_checksums),
-            Self::PyPy {
-                releases,
-                checksums_html,
-            } => {
+            Self::Pbs { releases } => parse_pbs_releases(releases, target, flavor),
+            Self::PyPy { releases } => {
                 ensure!(
                     flavor == RuntimeFlavor::PyPy,
                     "invalid PyPy catalog archive flavor"
                 );
-                parse_pypy_releases(releases, checksums_html, target)
+                parse_pypy_releases(releases, target)
             }
         }
     }
@@ -971,9 +895,7 @@ mod tests {
     fn endpoints(base: &str) -> CatalogEndpoints {
         CatalogEndpoints::new(
             &format!("{base}/pbs/releases"),
-            &format!("{base}/pbs/downloads/"),
             &format!("{base}/pypy/versions.json"),
-            &format!("{base}/pypy/checksums.html"),
         )
         .unwrap()
     }
@@ -1082,9 +1004,7 @@ mod tests {
             .await;
         let endpoints = CatalogEndpoints::new(
             &format!("{base}{path}"),
-            &format!("{base}/pbs/downloads/"),
             &format!("{base}/pypy/versions.json"),
-            &format!("{base}/pypy/checksums.html"),
         )
         .unwrap();
         let catalog = RuntimeCatalog::new(
@@ -1140,7 +1060,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_matching_missing_api_hash_fetches_its_release_manifest() {
+    async fn pbs_releases_do_not_fetch_checksum_manifests() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
         let mut raw = old_pbs();
@@ -1148,30 +1068,9 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("digest");
-        let mut unrelated = old_pbs()[0].clone();
-        unrelated["tag_name"] = json!("20240908");
-        unrelated["assets"][0]["name"] =
-            json!("cpython-3.10.14+20240908-x86_64-unknown-linux-gnu-install_only.tar.gz");
-        unrelated["assets"][0]["browser_download_url"] = json!(
-            "https://github.com/astral-sh/python-build-standalone/releases/download/20240908/cpython-3.10.14%2B20240908-x86_64-unknown-linux-gnu-install_only.tar.gz"
-        );
-        unrelated["assets"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("digest");
-        raw.as_array_mut().unwrap().push(unrelated);
         let listing = page(&mut server, 1, raw.to_string(), None).await;
         let checksum = server
             .mock("GET", "/pbs/downloads/20240909/SHA256SUMS")
-            .with_body(format!(
-                "{}  cpython-3.10.14+20240909-aarch64-apple-darwin-install_only.tar.gz\n",
-                "a".repeat(64)
-            ))
-            .expect(1)
-            .create_async()
-            .await;
-        let unrelated = server
-            .mock("GET", "/pbs/downloads/20240908/SHA256SUMS")
             .expect(0)
             .create_async()
             .await;
@@ -1180,14 +1079,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(releases.len(), 1);
-        assert_eq!(releases[0].digest().hex(), "a".repeat(64));
         listing.assert_async().await;
         checksum.assert_async().await;
-        unrelated.assert_async().await;
     }
 
     #[tokio::test]
-    async fn pypy_fetches_both_official_inputs_and_keeps_the_full_language_patch() {
+    async fn pypy_fetches_versions_without_checksums_and_keeps_the_full_language_patch() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
         let versions = server
@@ -1198,8 +1095,7 @@ mod tests {
             .await;
         let checksums = server
             .mock("GET", "/pypy/checksums.html")
-            .with_body(PYPY_CHECKSUMS)
-            .expect(1)
+            .expect(0)
             .create_async()
             .await;
         let releases = online(root.path(), &server.url())
@@ -1322,9 +1218,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let first = online(root.path(), "http://127.0.0.1:30101");
         let second = online(root.path(), "http://127.0.0.1:30102");
-        let mut changed_downloads = online(root.path(), "http://127.0.0.1:30101");
-        changed_downloads.endpoints.pbs_downloads_base =
-            "http://127.0.0.1:30101/other-downloads/".into();
         let path = first
             .cache_path(
                 RuntimeDistribution::Pbs,
@@ -1333,13 +1226,6 @@ mod tests {
             )
             .unwrap();
         for other in [
-            changed_downloads
-                .cache_path(
-                    RuntimeDistribution::Pbs,
-                    &target(),
-                    RuntimeFlavor::InstallOnly,
-                )
-                .unwrap(),
             second
                 .cache_path(
                     RuntimeDistribution::Pbs,
@@ -1374,18 +1260,6 @@ mod tests {
         ] {
             assert_ne!(path, other);
         }
-        let pypy = first
-            .cache_path(RuntimeDistribution::PyPy, &target(), RuntimeFlavor::PyPy)
-            .unwrap();
-        let mut changed_checksums = online(root.path(), "http://127.0.0.1:30101");
-        changed_checksums.endpoints.pypy_checksums =
-            "http://127.0.0.1:30101/other-checksums.html".into();
-        assert_ne!(
-            pypy,
-            changed_checksums
-                .cache_path(RuntimeDistribution::PyPy, &target(), RuntimeFlavor::PyPy)
-                .unwrap()
-        );
     }
 
     #[tokio::test]
@@ -1463,43 +1337,6 @@ mod tests {
             );
             request.assert_async().await;
         }
-    }
-
-    #[tokio::test]
-    async fn missing_required_checksum_never_publishes_a_partial_catalog() {
-        let root = tempfile::tempdir().unwrap();
-        let mut server = mockito::Server::new_async().await;
-        let mut raw = old_pbs();
-        raw[0]["assets"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("digest");
-        let listing = page(&mut server, 1, raw.to_string(), None).await;
-        let checksum = server
-            .mock("GET", "/pbs/downloads/20240909/SHA256SUMS")
-            .with_status(404)
-            .expect(1)
-            .create_async()
-            .await;
-        let current = online(root.path(), &server.url());
-        assert!(
-            current
-                .pbs_releases(&target(), RuntimeFlavor::InstallOnly)
-                .await
-                .is_err()
-        );
-        assert!(
-            !current
-                .cache_path(
-                    RuntimeDistribution::Pbs,
-                    &target(),
-                    RuntimeFlavor::InstallOnly
-                )
-                .unwrap()
-                .exists()
-        );
-        listing.assert_async().await;
-        checksum.assert_async().await;
     }
 
     #[tokio::test]
@@ -1587,44 +1424,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aggregate_limit_applies_across_versions_and_checksum_responses() {
-        let root = tempfile::tempdir().unwrap();
-        let mut server = mockito::Server::new_async().await;
-        let versions = server
-            .mock("GET", "/pypy/versions.json")
-            .with_body(PYPY_FIXTURE)
-            .expect(1)
-            .create_async()
-            .await;
-        let checksums = server
-            .mock("GET", "/pypy/checksums.html")
-            .with_body(PYPY_CHECKSUMS)
-            .expect(1)
-            .create_async()
-            .await;
-        let current = catalog(
-            root.path(),
-            &server.url(),
-            NetworkPolicy::Allowed,
-            Duration::ZERO,
-            CatalogLimits {
-                max_total_bytes: PYPY_FIXTURE.len() + PYPY_CHECKSUMS.len() - 1,
-                ..CatalogLimits::default()
-            },
-        );
-        let error = current.pypy_releases(&target()).await.err().unwrap();
-        assert!(error.to_string().contains("limit"), "{error}");
-        assert!(
-            !current
-                .cache_path(RuntimeDistribution::PyPy, &target(), RuntimeFlavor::PyPy)
-                .unwrap()
-                .exists()
-        );
-        versions.assert_async().await;
-        checksums.assert_async().await;
-    }
-
-    #[tokio::test]
     async fn cache_write_limit_never_publishes_a_truncated_snapshot() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
@@ -1707,39 +1506,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn malformed_api_hash_does_not_trigger_a_manifest_retry() {
-        let root = tempfile::tempdir().unwrap();
-        let mut server = mockito::Server::new_async().await;
-        let mut raw = old_pbs();
-        raw[0]["assets"][0]["digest"] = json!("sha256:bad");
-        let listing = page(&mut server, 1, raw.to_string(), None).await;
-        let manifest = server
-            .mock("GET", "/pbs/downloads/20240909/SHA256SUMS")
-            .expect(0)
-            .create_async()
-            .await;
-        let current = online(root.path(), &server.url());
-        let error = current
-            .pbs_releases(&target(), RuntimeFlavor::InstallOnly)
-            .await
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("SHA256"), "{error}");
-        assert!(
-            !current
-                .cache_path(
-                    RuntimeDistribution::Pbs,
-                    &target(),
-                    RuntimeFlavor::InstallOnly
-                )
-                .unwrap()
-                .exists()
-        );
-        listing.assert_async().await;
-        manifest.assert_async().await;
-    }
-
-    #[tokio::test]
     async fn upstream_rate_limit_is_explicit_and_does_not_expose_its_body() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
@@ -1817,9 +1583,7 @@ mod tests {
         ] {
             let error = CatalogEndpoints::new(
                 endpoint,
-                "https://host.invalid/download/",
                 "https://host.invalid/versions.json",
-                "https://host.invalid/checksums.html",
             )
             .err()
             .unwrap();
@@ -1915,7 +1679,7 @@ mod tests {
         assert!(
             releases
                 .iter()
-                .all(|release| release.source().url().host_str() == Some("github.com"))
+                .all(|release| release.url().host_str() == Some("github.com"))
         );
         let cached = std::fs::read_to_string(
             catalog
@@ -2054,7 +1818,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn f2_exact_catalog_pin_fetches_only_its_official_tag_and_checksum() {
+    async fn f2_exact_catalog_pin_fetches_only_its_official_tag() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
         let mut release = old_pbs()[0].clone();
@@ -2075,15 +1839,6 @@ mod tests {
             .await;
         let checksum = server
             .mock("GET", "/pbs/downloads/20240909/SHA256SUMS")
-            .with_body(format!(
-                "{}  cpython-3.10.14+20240909-aarch64-apple-darwin-install_only.tar.gz\n",
-                "a".repeat(64)
-            ))
-            .expect(1)
-            .create_async()
-            .await;
-        let unrelated = server
-            .mock("GET", "/pbs/downloads/20240908/SHA256SUMS")
             .expect(0)
             .create_async()
             .await;
@@ -2096,7 +1851,6 @@ mod tests {
             .unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].key().distribution_version, "20240909");
-        assert_eq!(releases[0].digest().hex(), "a".repeat(64));
         let offline = catalog(
             root.path(),
             &server.url(),
@@ -2109,8 +1863,8 @@ mod tests {
                 .pbs_releases_for_exact(&target(), RuntimeFlavor::InstallOnly, &request)
                 .await
                 .unwrap()[0]
-                .digest(),
-            releases[0].digest()
+                .filename(),
+            releases[0].filename()
         );
         // The partial snapshot cannot answer a full-list or bare request.
         assert!(
@@ -2140,7 +1894,7 @@ mod tests {
                 .is_none(),
             "the original complete cache identity bytes must remain unchanged"
         );
-        for mock in [tag, all, checksum, unrelated] {
+        for mock in [tag, all, checksum] {
             mock.assert_async().await;
         }
     }
@@ -2210,7 +1964,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn f2_exact_catalog_single_build_proves_final_page_and_skips_unrelated_checksum() {
+    async fn f2_exact_catalog_single_build_proves_final_page_without_fetching_checksums() {
         let root = tempfile::tempdir().unwrap();
         let mut server = mockito::Server::new_async().await;
         let mut raw = old_pbs();
@@ -2234,16 +1988,10 @@ mod tests {
         let first = page(&mut server, 1, raw.to_string(), Some(&next)).await;
         let final_page = page(&mut server, 2, "[]".into(), None).await;
         let checksum = server
-            .mock("GET", "/pbs/downloads/20240909/SHA256SUMS")
-            .with_body(format!(
-                "{}  cpython-3.10.14+20240909-aarch64-apple-darwin-install_only.tar.gz\n",
-                "a".repeat(64)
-            ))
-            .expect(1)
-            .create_async()
-            .await;
-        let other_checksum = server
-            .mock("GET", "/pbs/downloads/20240910/SHA256SUMS")
+            .mock(
+                "GET",
+                mockito::Matcher::Regex("^/pbs/downloads/.*/SHA256SUMS$".into()),
+            )
             .expect(0)
             .create_async()
             .await;
@@ -2255,7 +2003,7 @@ mod tests {
             .unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].key().distribution_version, "20240909");
-        for mock in [first, final_page, checksum, other_checksum] {
+        for mock in [first, final_page, checksum] {
             mock.assert_async().await;
         }
     }

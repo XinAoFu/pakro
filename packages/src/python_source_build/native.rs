@@ -340,7 +340,7 @@ impl NativeSourceContext {
             for path in ["/System/Library", "/usr/lib", "/lib", "/lib64", "/dev/null", "/dev/urandom"] {
                 if Path::new(path).exists() { reads.push(PathBuf::from(path)); }
             }
-            self.session = Some(NativeBuildSession::start_owned(NativeBuildConfig { bootstrap: self.tools.bootstrap.clone(),
+            self.session = Some(NativeBuildSession::start_owned(NativeBuildConfig { unpublished_output: None, bootstrap: self.tools.bootstrap.clone(),
                 fixed_programs: self.tools.programs.clone(), sandbox: SandboxConfig { allow_read: reads, allow_write: self.writable.clone(), ..Default::default() },
                 workspace: self.workspace.clone(), exec_pool: self.pool.clone(), generated_roots: self.writable.clone(),
                 requests: self.requests.clone(), responses: self.responses.clone(), unshare: self.tools.unshare.clone() }, source.native_cleanup_owner()).await?);

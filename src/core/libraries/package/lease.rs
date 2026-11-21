@@ -524,7 +524,7 @@ pub(crate) struct LayoutLease {
     pub(super) packages: Vec<PackageLease>,
 }
 impl LayoutLease {
-    pub(crate) fn activation_plan(&self) -> Result<Option<crate::packages::conda_scripts::activation::ActivationPlan>> {
+    pub(crate) fn activation_plan(&self) -> Result<Option<crate::packages::conda_scripts::activation::ActivationPlans>> {
         use crate::packages::python_environment::prefix::verify::TreeInventoryKind;
         use nix::{fcntl::{OFlag, openat}, sys::stat::Mode};
         use sha2::{Digest as _, Sha256};
@@ -552,7 +552,7 @@ impl LayoutLease {
         file.by_ref().take(*size + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 == *size && <[u8; 32]>::from(Sha256::digest(&bytes)) == *sha256,
             "activation plan bytes changed");
-        let plan: crate::packages::conda_scripts::activation::ActivationPlan = serde_json::from_slice(&bytes)?;
+        let plan: crate::packages::conda_scripts::activation::ActivationPlans = serde_json::from_slice(&bytes)?;
         plan.validate()?;
         self.protection.check_manifest()?;
         Ok(Some(plan))
@@ -763,10 +763,10 @@ fn acquire_layout_verified(
     for package in &value.packages {
         if let Some(held) = supplied.get(package) {
             ensure!(
-                (matches!(value.recipe, 5 | 6)
-                    && (value.recipe == 6 || held.manifest().conda.is_some())
+                (matches!(value.recipe, 5 | 6 | 7)
+                    && (matches!(value.recipe, 6 | 7) || held.manifest().conda.is_some())
                     && super::conda::layout_member_matches(&language, held.manifest()))
-                    || (!matches!(value.recipe, 5 | 6) && held.manifest().language == Some(value.language)),
+                    || (!matches!(value.recipe, 5 | 6 | 7) && held.manifest().language == Some(value.language)),
                 "held package language differs from the layout"
             );
             members.push(Member::Held((**held).clone()));
@@ -815,10 +815,10 @@ fn acquire_layout_verified(
             .eq(value.packages.iter().copied())
             && packages
                 .iter()
-                .all(|package| (matches!(value.recipe, 5 | 6)
-                    && (value.recipe == 6 || package.manifest().conda.is_some())
+                .all(|package| (matches!(value.recipe, 5 | 6 | 7)
+                    && (matches!(value.recipe, 6 | 7) || package.manifest().conda.is_some())
                     && super::conda::layout_member_matches(&language, package.manifest()))
-                    || (!matches!(value.recipe, 5 | 6) && package.manifest().language == Some(value.language))),
+                    || (!matches!(value.recipe, 5 | 6 | 7) && package.manifest().language == Some(value.language))),
         "protected layout members differ from its complete manifest reference set"
     );
     let protection = if full_inventory {

@@ -96,34 +96,12 @@ fn pbs_one() -> Value {
 }
 
 fn pbs(raw: &Value) -> Result<Vec<RuntimeRelease>> {
-    parse_pbs_releases(
-        raw,
-        &mac_arm(),
-        RuntimeFlavor::InstallOnly,
-        &BTreeMap::new(),
-    )
+    parse_pbs_releases(raw, &mac_arm(), RuntimeFlavor::InstallOnly)
 }
 
 fn one(mut releases: Vec<RuntimeRelease>) -> RuntimeRelease {
     assert_eq!(releases.len(), 1);
     releases.pop().unwrap()
-}
-
-fn checksum_line(filename: &str, hash: &str) -> String {
-    format!("{hash}  {filename}\n")
-}
-
-fn pbs_checksums(raw: &Value) -> BTreeMap<String, String> {
-    let asset = &raw[0]["assets"][0];
-    let digest = asset["digest"]
-        .as_str()
-        .unwrap()
-        .strip_prefix("sha256:")
-        .unwrap();
-    BTreeMap::from([(
-        raw[0]["tag_name"].as_str().unwrap().to_string(),
-        checksum_line(asset["name"].as_str().unwrap(), digest),
-    )])
 }
 
 #[test]
@@ -137,12 +115,8 @@ fn pbs_official_asset_keeps_language_build_date_and_encoded_url() {
     assert_eq!(release.release_date(), Some("2026-10-14T02:06:09Z"));
     assert_eq!(release.key().target.arch(), "aarch64");
     assert_eq!(release.key().target.platform(), RuntimePlatform::Macos);
-    assert_eq!(release.source().filename(), PBS_FILENAME);
-    assert!(release.source().url().path().contains("%2B"));
-    assert_eq!(
-        release.digest().hex(),
-        "f5d1d82e2f5660d4decae5d2b7470631850bcd7bd39595d9c3cca3c5ee54eae7"
-    );
+    assert_eq!(release.filename(), PBS_FILENAME);
+    assert!(release.url().path().contains("%2B"));
 }
 
 #[test]
@@ -155,14 +129,9 @@ fn pbs_targets_are_exact_without_host_or_architecture_fallback() {
         target("x86_64_v3", RuntimePlatform::Macos),
     ] {
         assert!(
-            parse_pbs_releases(
-                &raw,
-                &selected,
-                RuntimeFlavor::InstallOnly,
-                &BTreeMap::new()
-            )
-            .unwrap()
-            .is_empty()
+            parse_pbs_releases(&raw, &selected, RuntimeFlavor::InstallOnly)
+                .unwrap()
+                .is_empty()
         );
     }
     for invalid in [
@@ -197,21 +166,16 @@ fn pbs_flavors_remain_distinct_without_fallback() {
             "-freethreaded-install_only_stripped.tar.gz",
         ),
     ] {
-        let release = one(parse_pbs_releases(&raw, &mac_arm(), flavor, &BTreeMap::new()).unwrap());
+        let release = one(parse_pbs_releases(&raw, &mac_arm(), flavor).unwrap());
         assert_eq!(release.key().flavor, flavor);
-        assert!(release.source().filename().ends_with(suffix));
+        assert!(release.filename().ends_with(suffix));
     }
     assert!(
-        parse_pbs_releases(
-            &pbs_one(),
-            &mac_arm(),
-            RuntimeFlavor::InstallOnlyStripped,
-            &BTreeMap::new()
-        )
-        .unwrap()
-        .is_empty()
+        parse_pbs_releases(&pbs_one(), &mac_arm(), RuntimeFlavor::InstallOnlyStripped)
+            .unwrap()
+            .is_empty()
     );
-    assert!(parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::PyPy, &BTreeMap::new()).is_err());
+    assert!(parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::PyPy).is_err());
 }
 
 #[test]
@@ -229,49 +193,14 @@ fn pbs_prerelease_language_is_independent_of_distribution_date() {
 }
 
 #[test]
-fn pbs_missing_api_hash_uses_only_matching_release_and_filename_checksum() {
+fn pbs_missing_api_digest_is_accepted_without_checksum_verification() {
     let mut raw = pbs_one();
-    let checksums = pbs_checksums(&raw);
     raw[0]["assets"][0]
         .as_object_mut()
         .unwrap()
         .remove("digest");
-    let release =
-        one(parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::InstallOnly, &checksums).unwrap());
-    assert_eq!(
-        release.digest().hex(),
-        "f5d1d82e2f5660d4decae5d2b7470631850bcd7bd39595d9c3cca3c5ee54eae7"
-    );
-    for missing in [
-        BTreeMap::new(),
-        BTreeMap::from([("20261012".to_string(), checksums["20261013"].clone())]),
-        BTreeMap::from([(
-            "20261013".to_string(),
-            checksum_line("other.tar.gz", &"a".repeat(64)),
-        )]),
-    ] {
-        assert!(
-            parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::InstallOnly, &missing).is_err()
-        );
-    }
-}
-
-#[test]
-fn pbs_malformed_or_conflicting_digest_never_becomes_a_checksum_fallback() {
-    for invalid in [json!("sha256:bad"), json!("md5:abcd"), json!(42)] {
-        let mut raw = pbs_one();
-        let checksums = pbs_checksums(&raw);
-        raw[0]["assets"][0]["digest"] = invalid;
-        assert!(
-            parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::InstallOnly, &checksums).is_err()
-        );
-    }
-    let raw = pbs_one();
-    let conflict = BTreeMap::from([(
-        "20261013".into(),
-        checksum_line(PBS_FILENAME, &"a".repeat(64)),
-    )]);
-    assert!(parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::InstallOnly, &conflict).is_err());
+    let release = one(parse_pbs_releases(&raw, &mac_arm(), RuntimeFlavor::InstallOnly).unwrap());
+    assert_eq!(release.filename(), PBS_FILENAME);
 }
 
 #[test]
@@ -297,7 +226,7 @@ fn pbs_source_url_release_filename_and_target_cannot_disagree() {
 
 #[test]
 fn pypy_official_release_separates_language_implementation_and_publication() {
-    let release = one(parse_pypy_releases(&pypy_fixture(), PYPY_CHECKSUMS, &mac_arm()).unwrap());
+    let release = one(parse_pypy_releases(&pypy_fixture(), &mac_arm()).unwrap());
     assert_eq!(release.key().distribution, RuntimeDistribution::PyPy);
     assert_eq!(release.key().python_version, "3.12.15");
     assert_eq!(release.key().implementation_version, "8.0.1");
@@ -305,36 +234,29 @@ fn pypy_official_release_separates_language_implementation_and_publication() {
     assert_eq!(release.request_version(), "pypy3.12-8.0.1");
     assert_eq!(release.release_date(), Some("2026-10-14"));
     assert_eq!(release.key().flavor, RuntimeFlavor::PyPy);
-    assert_eq!(
-        release.digest().hex(),
-        "c10baeae4a61063a1183c4ee4e8324765ba736a3980323654efb31e79f1514db"
-    );
 }
 
 #[test]
 fn pypy_historical_portable_preserves_three_complete_release_identities() {
     let target = target("aarch64", RuntimePlatform::LinuxGnu);
     let raw = serde_json::from_str(PYPY_PORTABLE_METADATA).unwrap();
-    let releases = parse_pypy_releases(&raw, PYPY_PORTABLE_CHECKSUMS, &target).unwrap();
+    let releases = parse_pypy_releases(&raw, &target).unwrap();
     assert_eq!(releases.len(), 3);
-    for (release, (language, request, filename, digest)) in releases.iter().zip([
+    for (release, (language, request, filename)) in releases.iter().zip([
         (
             "3.9.10",
             "pypy3.9-7.3.8",
             "pypy3.9-v7.3.8-aarch64-portable.tar.bz2",
-            "b7282bc4484bceae5bc4cc04e05ee4faf51cb624c8fc7a69d92e5fdf0d0c96aa",
         ),
         (
             "3.8.12",
             "pypy3.8-7.3.8",
             "pypy3.8-v7.3.8-aarch64-portable.tar.bz2",
-            "0210536e9f1841ba283c13b04783394050837bb3e6f4091c9f1bd9c7f2b94b55",
         ),
         (
             "3.7.12",
             "pypy3.7-7.3.8",
             "pypy3.7-v7.3.8-aarch64-portable.tar.bz2",
-            "639c76f128a856747aee23a34276fa101a7a157ea81e76394fbaf80b97dcf2f2",
         ),
     ]) {
         assert_eq!(release.key().distribution, RuntimeDistribution::PyPy);
@@ -347,10 +269,9 @@ fn pypy_historical_portable_preserves_three_complete_release_identities() {
         assert_eq!(release.request_version(), request);
         assert_eq!(release.release_date(), Some("2022-02-19"));
         assert_eq!(release.upstream_stable(), Some(true));
-        assert_eq!(release.digest().hex(), digest);
-        assert_eq!(release.source().filename(), filename);
+        assert_eq!(release.filename(), filename);
         assert_eq!(
-            release.source().url().as_str(),
+            release.url().as_str(),
             format!("https://downloads.python.org/pypy/{filename}")
         );
     }
@@ -358,7 +279,7 @@ fn pypy_historical_portable_preserves_three_complete_release_identities() {
 
 #[test]
 fn pypy_historical_portable_does_not_poison_current_macos_catalog() {
-    let expected = one(parse_pypy_releases(&pypy_fixture(), PYPY_CHECKSUMS, &mac_arm()).unwrap());
+    let expected = one(parse_pypy_releases(&pypy_fixture(), &mac_arm()).unwrap());
     let mut raw = pypy_fixture();
     raw.as_array_mut().unwrap().extend(
         serde_json::from_str::<Value>(PYPY_PORTABLE_METADATA)
@@ -368,12 +289,10 @@ fn pypy_historical_portable_does_not_poison_current_macos_catalog() {
             .iter()
             .cloned(),
     );
-    let checksums = PYPY_CHECKSUMS.replace("</body>", &format!("{PYPY_PORTABLE_CHECKSUMS}</body>"));
-    let selected = one(parse_pypy_releases(&raw, &checksums, &mac_arm()).unwrap());
+    let selected = one(parse_pypy_releases(&raw, &mac_arm()).unwrap());
     assert_eq!(selected.key(), expected.key());
-    assert_eq!(selected.source().filename(), expected.source().filename());
-    assert_eq!(selected.source().url(), expected.source().url());
-    assert_eq!(selected.source().digest(), expected.source().digest());
+    assert_eq!(selected.filename(), expected.filename());
+    assert_eq!(selected.url(), expected.url());
     assert_eq!(selected.release_date(), expected.release_date());
     assert_eq!(selected.upstream_stable(), expected.upstream_stable());
 }
@@ -382,16 +301,11 @@ fn pypy_historical_portable_does_not_poison_current_macos_catalog() {
 fn pypy_historical_portable_still_binds_language_implementation_architecture_and_url() {
     let target = target("aarch64", RuntimePlatform::LinuxGnu);
     let valid: Value = serde_json::from_str(PYPY_PORTABLE_METADATA).unwrap();
-    assert_eq!(
-        parse_pypy_releases(&valid, PYPY_PORTABLE_CHECKSUMS, &target)
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(parse_pypy_releases(&valid, &target).unwrap().len(), 3);
     for (field, invalid) in [("python_version", "3.8.12"), ("pypy_version", "7.3.7")] {
         let mut raw = valid.clone();
         raw[0][field] = json!(invalid);
-        let error = parse_pypy_releases(&raw, PYPY_PORTABLE_CHECKSUMS, &target).unwrap_err();
+        let error = parse_pypy_releases(&raw, &target).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -401,7 +315,7 @@ fn pypy_historical_portable_still_binds_language_implementation_architecture_and
     }
     let mut wrong_arch = valid.clone();
     wrong_arch[0]["files"][0]["arch"] = json!("x64");
-    let error = parse_pypy_releases(&wrong_arch, PYPY_PORTABLE_CHECKSUMS, &target).unwrap_err();
+    let error = parse_pypy_releases(&wrong_arch, &target).unwrap_err();
     assert!(
         error
             .to_string()
@@ -411,7 +325,7 @@ fn pypy_historical_portable_still_binds_language_implementation_architecture_and
     let mut wrong_url = valid;
     wrong_url[0]["files"][0]["download_url"] =
         json!("https://downloads.python.org/pypy/pypy3.8-v7.3.8-aarch64-portable.tar.bz2");
-    let error = parse_pypy_releases(&wrong_url, PYPY_PORTABLE_CHECKSUMS, &target).unwrap_err();
+    let error = parse_pypy_releases(&wrong_url, &target).unwrap_err();
     assert!(
         error
             .to_string()
@@ -421,16 +335,12 @@ fn pypy_historical_portable_still_binds_language_implementation_architecture_and
 }
 
 #[test]
-#[ignore = "requires PAKRO_TEST_PYPY_VERSIONS_JSON and PAKRO_TEST_PYPY_CHECKSUMS_HTML complete official snapshots"]
+#[ignore = "requires PAKRO_TEST_PYPY_VERSIONS_JSON complete official snapshot"]
 fn pypy_complete_official_snapshots_cover_all_supported_unix_targets() {
     let versions = std::env::var_os("PAKRO_TEST_PYPY_VERSIONS_JSON").expect(
         "set PAKRO_TEST_PYPY_VERSIONS_JSON to an explicitly selected complete official snapshot",
     );
-    let checksums = std::env::var_os("PAKRO_TEST_PYPY_CHECKSUMS_HTML").expect(
-        "set PAKRO_TEST_PYPY_CHECKSUMS_HTML to an explicitly selected complete official snapshot",
-    );
     let raw: Value = serde_json::from_slice(&std::fs::read(versions).unwrap()).unwrap();
-    let checksums = std::fs::read_to_string(checksums).unwrap();
     let releases: Vec<PypyRelease> = serde_json::from_value(raw.clone()).unwrap();
     let recognized = releases
         .iter()
@@ -454,7 +364,7 @@ fn pypy_complete_official_snapshots_cover_all_supported_unix_targets() {
         ("s390x", RuntimePlatform::LinuxGnu),
     ] {
         let target = target(arch, platform);
-        let selected = parse_pypy_releases(&raw, &checksums, &target).unwrap();
+        let selected = parse_pypy_releases(&raw, &target).unwrap();
         assert!(
             !selected.is_empty(),
             "complete snapshot contains no releases for {target:?}"
@@ -477,10 +387,7 @@ fn pypy_shared_implementation_preserves_language_identity_and_rejects_conflictin
     second["files"][0]["download_url"] =
         json!("https://downloads.python.org/pypy/pypy3.11-v8.0.1-macos_arm64.tar.gz");
     raw.as_array_mut().unwrap().push(second);
-    let checksums = format!(
-        "{PYPY_CHECKSUMS}<pre>b839268a9eaf41d28e4dc0be20f2201e18121b31dc9ebc8bc19d140d9d34bc6c  pypy3.11-v8.0.1-macos_arm64.tar.gz</pre>"
-    );
-    let releases = parse_pypy_releases(&raw, &checksums, &mac_arm()).unwrap();
+    let releases = parse_pypy_releases(&raw, &mac_arm()).unwrap();
     assert_eq!(releases.len(), 2);
     assert_eq!(
         releases[0].key().implementation_version,
@@ -495,7 +402,7 @@ fn pypy_shared_implementation_preserves_language_identity_and_rejects_conflictin
     let mut duplicate = conflicting[0].clone();
     duplicate["python_version"] = json!("3.12.14");
     conflicting.as_array_mut().unwrap().push(duplicate);
-    assert!(parse_pypy_releases(&conflicting, PYPY_CHECKSUMS, &mac_arm()).is_err());
+    assert!(parse_pypy_releases(&conflicting, &mac_arm()).is_err());
 }
 
 #[test]
@@ -510,10 +417,7 @@ fn pypy_filename_architecture_language_and_url_must_agree() {
     ] {
         let mut raw = pypy_fixture();
         raw[0]["files"][0][field] = json!(invalid);
-        assert!(
-            parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).is_err(),
-            "{field}"
-        );
+        assert!(parse_pypy_releases(&raw, &mac_arm()).is_err(), "{field}");
     }
     for (field, invalid) in [
         ("python_version", "3.11.15"),
@@ -522,24 +426,7 @@ fn pypy_filename_architecture_language_and_url_must_agree() {
     ] {
         let mut raw = pypy_fixture();
         raw[0][field] = json!(invalid);
-        assert!(
-            parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).is_err(),
-            "{field}"
-        );
-    }
-}
-
-#[test]
-fn pypy_missing_hash_and_conflicting_duplicate_hash_fail_closed() {
-    for checksums in [
-        String::new(),
-        "<pre>bad  pypy3.12-v8.0.1-macos_arm64.tar.gz</pre>".into(),
-        format!(
-            "{PYPY_CHECKSUMS}<pre>{}</pre>",
-            checksum_line("pypy3.12-v8.0.1-macos_arm64.tar.gz", &"a".repeat(64))
-        ),
-    ] {
-        assert!(parse_pypy_releases(&pypy_fixture(), &checksums, &mac_arm()).is_err());
+        assert!(parse_pypy_releases(&raw, &mac_arm()).is_err(), "{field}");
     }
 }
 
@@ -554,12 +441,14 @@ fn manual_release(date: &str) -> RuntimeRelease {
             target: mac_arm(),
             flavor: RuntimeFlavor::InstallOnly,
             filename: filename.clone(),
-            digest: Digest::from_sha256_bytes(b"fixture"),
         },
         request_version: "3.10.14".into(),
         release_date: None,
         upstream_stable: None,
-        source: SourceArtifact::new(&filename, &format!("https://github.com/astral-sh/python-build-standalone/releases/download/{date}/{filename}"), Digest::from_sha256_bytes(b"fixture")).unwrap(),
+        url: url::Url::parse(&format!(
+            "https://github.com/astral-sh/python-build-standalone/releases/download/{date}/{filename}"
+        ))
+        .unwrap(),
     }
 }
 
@@ -570,20 +459,15 @@ fn exact_selection_replays_old_build_and_never_replaces_a_missing_pin() {
     let releases = [manual_release("20261013"), old];
     assert_eq!(select_exact_release(&releases, &key).unwrap().key(), &key);
     assert!(select_exact_release(&releases[..1], &key).is_err());
-    let mut wrong_digest = key.clone();
-    wrong_digest.digest = Digest::from_sha256_bytes(b"changed artifact");
-    assert!(select_exact_release(&releases, &wrong_digest).is_err());
+    let mut wrong_build = key.clone();
+    wrong_build.distribution_version = "20240908".into();
+    assert!(select_exact_release(&releases, &wrong_build).is_err());
 }
 
 #[test]
 fn release_debug_and_parser_errors_do_not_reveal_artifact_locator_secrets() {
     let mut release = manual_release("20261013");
-    release.source = SourceArtifact::new(
-        release.source.filename(),
-        "https://private.invalid/archive?token=hidden",
-        release.digest(),
-    )
-    .unwrap();
+    release.url = url::Url::parse("https://private.invalid/archive?token=hidden").unwrap();
     let debug = format!("{release:?}");
     assert!(!debug.contains("private.invalid"));
     assert!(!debug.contains("hidden"));
@@ -613,161 +497,39 @@ fn nightly_python_two_and_unavailable_musl_do_not_gain_a_native_candidate() {
         } else {
             raw[0]["python_version"] = json!("2.7.18");
         }
-        assert!(
-            parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(parse_pypy_releases(&raw, &mac_arm()).unwrap().is_empty());
     }
     let musl = target("aarch64", RuntimePlatform::LinuxMusl);
-    assert!(
-        parse_pypy_releases(&pypy_fixture(), PYPY_CHECKSUMS, &musl)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(parse_pypy_releases(&pypy_fixture(), &musl).unwrap().is_empty());
     let unknown = target("mips64", RuntimePlatform::LinuxGnu);
     assert!(
-        parse_pbs_releases(
-            &pbs_one(),
-            &unknown,
-            RuntimeFlavor::InstallOnly,
-            &BTreeMap::new()
-        )
-        .unwrap()
-        .is_empty()
+        parse_pbs_releases(&pbs_one(), &unknown, RuntimeFlavor::InstallOnly)
+            .unwrap()
+            .is_empty()
     );
 }
 
 #[test]
-fn duplicate_pbs_release_keys_deduplicate_identical_and_reject_conflicting_sources() {
+fn duplicate_pbs_release_keys_deduplicate_identical_entries() {
     let mut raw = pbs_one();
     let duplicate = raw[0].clone();
     raw.as_array_mut().unwrap().push(duplicate);
     assert_eq!(pbs(&raw).unwrap().len(), 1);
-    raw[1]["assets"][0]["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
-    assert!(pbs(&raw).is_err());
-}
-
-#[test]
-fn pypy_checksums_require_preformatted_exact_rows_instead_of_page_body_hashes() {
-    let raw = pypy_fixture();
-    let filename = "pypy3.12-v8.0.1-macos_arm64.tar.gz";
-    for html in [
-        format!("<p>{}</p>", checksum_line(filename, &"a".repeat(64))),
-        format!(
-            "<pre>{}</pre>",
-            checksum_line("neighbor.tar.gz", &"a".repeat(64))
-        ),
-        format!(
-            "<pre>{} extra</pre>",
-            checksum_line(filename, &"a".repeat(64)).trim()
-        ),
-    ] {
-        assert!(parse_pypy_releases(&raw, &html, &mac_arm()).is_err());
-    }
-}
-
-#[test]
-fn required_pbs_checksums_are_unique_sorted_and_only_for_matching_missing_hashes() {
-    let mut raw = pbs_fixture();
-    for asset in raw[0]["assets"].as_array_mut().unwrap() {
-        asset["digest"] = Value::Null;
-    }
-    let mut old = raw[0].clone();
-    old["tag_name"] = json!("20261012");
-    for asset in old["assets"].as_array_mut().unwrap() {
-        for field in ["name", "browser_download_url"] {
-            asset[field] = json!(
-                asset[field]
-                    .as_str()
-                    .unwrap()
-                    .replace("20261013", "20261012")
-            );
-        }
-    }
-    let duplicate = old.clone();
-    raw.as_array_mut().unwrap().extend([old, duplicate]);
-    assert_eq!(
-        required_pbs_checksums(&raw, &mac_arm(), RuntimeFlavor::InstallOnly).unwrap(),
-        vec!["20261012", "20261013"]
-    );
-    assert!(
-        required_pbs_checksums(
-            &raw,
-            &target("x86_64", RuntimePlatform::Macos),
-            RuntimeFlavor::InstallOnly
-        )
-        .unwrap()
-        .is_empty()
-    );
-    assert!(
-        required_pbs_checksums(&pbs_one(), &mac_arm(), RuntimeFlavor::InstallOnlyStripped)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        required_pbs_checksums(&pbs_one(), &mac_arm(), RuntimeFlavor::InstallOnly)
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
-fn required_pbs_checksums_reject_malformed_digest_and_metadata_without_fallback() {
-    let mut malformed = pbs_one();
-    malformed[0]["assets"][0]["digest"] = json!("sha256:bad");
-    assert!(required_pbs_checksums(&malformed, &mac_arm(), RuntimeFlavor::InstallOnly).is_err());
-    let mut malformed = pbs_one();
-    malformed[0]["assets"][0]["digest"] = Value::Null;
-    malformed[0]["assets"][0]["browser_download_url"] = json!("https://untrusted.invalid/wrong");
-    assert!(required_pbs_checksums(&malformed, &mac_arm(), RuntimeFlavor::InstallOnly).is_err());
-}
-
-#[test]
-fn required_pbs_checksums_reject_conflicting_duplicate_candidates() {
-    let mut raw = pbs_one();
-    let mut duplicate = raw[0].clone();
-    duplicate["assets"][0]["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
-    raw.as_array_mut().unwrap().push(duplicate);
-    assert!(required_pbs_checksums(&raw, &mac_arm(), RuntimeFlavor::InstallOnly).is_err());
-}
-
-#[test]
-fn pypy_checksum_pre_tags_in_inert_html_do_not_supply_a_digest() {
-    let row = checksum_line("pypy3.12-v8.0.1-macos_arm64.tar.gz", &"a".repeat(64));
-    for html in [
-        format!("<!-- <pre>{row}</pre> -->"),
-        format!("<script>const value='<pre>{row}</pre>';</script>"),
-        format!("<style>/* <pre>{row}</pre> */</style>"),
-        format!("<textarea><pre>{row}</pre></textarea>"),
-        format!("<template><pre>{row}</pre></template>"),
-        format!("<div data-value=\"<pre>{row}</pre>\"></div>"),
-    ] {
-        assert!(parse_pypy_releases(&pypy_fixture(), &html, &mac_arm()).is_err());
-    }
-    let mixed = format!(
-        "<!-- <pre>{row}</pre> -->{PYPY_CHECKSUMS}<script>const value='<pre>{row}</pre>';</script>"
-    );
-    let release = one(parse_pypy_releases(&pypy_fixture(), &mixed, &mac_arm()).unwrap());
-    assert_eq!(
-        release.digest().hex(),
-        "c10baeae4a61063a1183c4ee4e8324765ba736a3980323654efb31e79f1514db"
-    );
 }
 
 #[test]
 fn pypy_upstream_stability_is_preserved_without_discarding_explicit_candidates() {
     let mut raw = pypy_fixture();
     assert_eq!(
-        one(parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).unwrap()).upstream_stable(),
+        one(parse_pypy_releases(&raw, &mac_arm()).unwrap()).upstream_stable(),
         Some(true)
     );
     raw[0]["stable"] = json!(false);
-    let release = one(parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).unwrap());
+    let release = one(parse_pypy_releases(&raw, &mac_arm()).unwrap());
     assert_eq!(release.upstream_stable(), Some(false));
     raw[0].as_object_mut().unwrap().remove("stable");
     assert_eq!(
-        one(parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).unwrap()).upstream_stable(),
+        one(parse_pypy_releases(&raw, &mac_arm()).unwrap()).upstream_stable(),
         None
     );
 }
@@ -784,10 +546,7 @@ fn duplicate_runtime_publication_policy_cannot_depend_on_record_order() {
         };
         raw.as_array_mut().unwrap().push(duplicate);
         for _ in 0..2 {
-            assert!(
-                parse_pypy_releases(&raw, PYPY_CHECKSUMS, &mac_arm()).is_err(),
-                "{field}"
-            );
+            assert!(parse_pypy_releases(&raw, &mac_arm()).is_err(), "{field}");
             raw.as_array_mut().unwrap().reverse();
         }
     }
@@ -797,7 +556,6 @@ fn duplicate_runtime_publication_policy_cannot_depend_on_record_order() {
     raw.as_array_mut().unwrap().push(duplicate);
     for _ in 0..2 {
         assert!(pbs(&raw).is_err());
-        assert!(required_pbs_checksums(&raw, &mac_arm(), RuntimeFlavor::InstallOnly).is_err());
         raw.as_array_mut().unwrap().reverse();
     }
 }

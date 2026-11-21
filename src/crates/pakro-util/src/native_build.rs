@@ -76,6 +76,10 @@ pub struct NativeBuildConfig {
     pub fixed_programs: Vec<PathBuf>,
     pub sandbox: SandboxConfig,
     pub workspace: PathBuf,
+    /// A single owned, unpublished installation directory. Its programs run
+    /// in place; abort cleanup belongs to the watcher until Finish returns it.
+    #[serde(default)]
+    pub unpublished_output: Option<PathBuf>,
     pub exec_pool: PathBuf,
     pub generated_roots: Vec<PathBuf>,
     pub requests: PathBuf,
@@ -118,7 +122,7 @@ struct Reply {
 
 /// Coordinates destructor cleanup with the independent watcher. The caller
 /// keeps its owned allocation until Finish has returned it, or EOF cleanup ends.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct NativeWorkspaceOwnership(Arc<AtomicBool>);
 
 impl NativeWorkspaceOwnership {

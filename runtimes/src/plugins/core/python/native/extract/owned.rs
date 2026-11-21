@@ -6,9 +6,9 @@ use std::time::Instant;
 use eyre::{Context, ContextCompat, Result, bail, ensure};
 use tokio_util::sync::CancellationToken;
 
+use super::super::artifact::NativeArchive;
 use super::super::pipeline::RuntimeInstallPlan;
 use super::super::{RuntimeDistribution, entrypoint::runtime_entrypoint};
-use crate::artifact_snapshot::VerifiedArtifact;
 use crate::libraries::language::identity::LanguageKey;
 use crate::libraries::language::repository::LanguageBuildOwner;
 use crate::packages::python_environment::prefix::verify::{
@@ -24,7 +24,7 @@ const MAX_SYSCONFIG_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct NativeExtractionReceipt {
     key: LanguageKey,
-    artifact: pakro_store::Digest,
+    filename: String,
     inventory: TreeInventory,
     descriptor: PythonRuntimeDescriptor,
 }
@@ -38,8 +38,7 @@ impl NativeExtractionReceipt {
     pub(crate) fn validate_owner(&self, owner: &LanguageBuildOwner) -> Result<()> {
         owner.checkpoint()?;
         ensure!(
-            self.key == owner.spec().key()
-                && self.artifact == owner.spec().plan().source().digest(),
+            self.key == owner.spec().key() && self.filename == owner.spec().plan().filename(),
             "native extraction receipt belongs to another installation"
         );
         ensure!(
@@ -120,7 +119,7 @@ fn relative_member(path: &Path) -> Result<Option<PathBuf>> {
 
 fn extract_stream(
     plan: &RuntimeInstallPlan,
-    archive: &mut VerifiedArtifact,
+    archive: &mut NativeArchive,
     owner: &mut LanguageBuildOwner,
 ) -> Result<()> {
     ensure!(
@@ -128,9 +127,9 @@ fn extract_stream(
         "runtime artifact exceeds archive byte budget"
     );
     archive.rewind()?;
-    let decoder: Box<dyn Read + '_> = if plan.source().filename().ends_with(".tar.gz") {
+    let decoder: Box<dyn Read + '_> = if plan.filename().ends_with(".tar.gz") {
         Box::new(flate2::read::GzDecoder::new(archive))
-    } else if plan.source().filename().ends_with(".tar.bz2") {
+    } else if plan.filename().ends_with(".tar.bz2") {
         Box::new(bzip2::read::BzDecoder::new(archive))
     } else {
         bail!("unsupported native runtime archive format");
@@ -266,7 +265,7 @@ fn patch_owned_sysconfig(
 
 pub(crate) async fn install_into_owner(
     plan: &RuntimeInstallPlan,
-    archive: &mut VerifiedArtifact,
+    archive: &mut NativeArchive,
     owner: &mut LanguageBuildOwner,
     patch_sysconfig: bool,
 ) -> Result<NativeExtractionReceipt> {
@@ -275,12 +274,15 @@ pub(crate) async fn install_into_owner(
         plan.language_key(patch_sysconfig)? == owner.spec().key(),
         "runtime plan differs from reserved installation"
     );
-    owner.check_artifact(archive)?;
+    ensure!(
+        archive.filename() == owner.spec().plan().filename(),
+        "runtime archive differs from the reserved language"
+    );
     ensure!(
         owner.capture_inventory()?.entries().is_empty(),
         "native extraction requires an empty owned payload"
     );
-    extract_stream(plan, archive, owner).context("extracting verified Python runtime archive")?;
+    extract_stream(plan, archive, owner).context("extracting Python runtime archive")?;
     owner.checkpoint()?;
     if std::fs::symlink_metadata(owner.final_path().join("bin/python"))
         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
@@ -309,7 +311,7 @@ pub(crate) async fn install_into_owner(
     owner.checkpoint()?;
     Ok(NativeExtractionReceipt {
         key: owner.spec().key(),
-        artifact: archive.digest(),
+        filename: archive.filename().to_owned(),
         inventory,
         descriptor,
     })

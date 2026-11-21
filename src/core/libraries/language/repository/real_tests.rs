@@ -204,10 +204,9 @@ fn r06_real_process_helper() {
                         }
                         context.checkpoint()?;
                     }
-                    spool_verified_reader(
+                    crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
                         fs::File::open(&input.archive)?,
                         &input.filename,
-                        input.digest.parse::<Digest>()?,
                         4 * 1024 * 1024 * 1024,
                         context.requested_cache_root(),
                     )
@@ -237,10 +236,9 @@ async fn r06_two_projects_and_restart_reuse_one_payload() {
     let spec = input.spec();
     let context = operation_context(&path, true, Duration::from_secs(600));
     let a = prepare_language(&spec, &context, || async {
-        spool_verified_reader(
+        crate::plugins::core::python::native::artifact::NativeArchive::from_reader(
             fs::File::open(&input.archive)?,
             &input.filename,
-            input.digest.parse::<Digest>()?,
             4 * 1024 * 1024 * 1024,
             context.requested_cache_root(),
         )
