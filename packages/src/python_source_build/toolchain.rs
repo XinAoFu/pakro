@@ -369,7 +369,15 @@ impl FrozenNativeToolchain {
             let (sha256, identity, version, status) = if role == "python" {
                 let language = language.context("Python discovery has no held language")?;
                 let file = File::open(&path)?;
-                (language.entrypoint_sha256()?, pakro_store::control::FileIdentity::of(&file)?,
+                // Conda Python rewrites prefix paths and re-signs its executable
+                // per installation directory; commit to its portable LanguageKey
+                // fingerprint instead of the directory-dependent binary bytes.
+                let sha256 = if language.spec().plan().conda_record().is_some() {
+                    language.key().fingerprint()
+                } else {
+                    language.entrypoint_sha256()?
+                };
+                (sha256, pakro_store::control::FileIdentity::of(&file)?,
                     Some(format!("{} {}", language.descriptor().markers.implementation_name,
                         language.descriptor().language_version.full_version())), Some(0))
             } else if let Some(value) = cached.get(&path) { value.clone() } else {

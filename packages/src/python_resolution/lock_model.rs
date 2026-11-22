@@ -583,13 +583,23 @@ pub(crate) struct PythonLockModel {
         crate::packages::python_environment::model::SourceBuildRecord,
     )>,
     conda: Vec<CondaLockGraph>,
-    mixed: Vec<MixedLockGraph>,
     locators: Option<BTreeMap<String, String>>,
 }
 
-#[path = "lock_model/mixed.rs"]
-mod mixed;
-pub(crate) use mixed::{MixedLockEdge, MixedLockGraph, MixedLockNode, MixedLockRoot, MixedLockSource, valid_registry_url};
+/// Portable locator, without credentials or ephemeral request parameters.
+pub(crate) fn valid_registry_url(raw: &str, filename: &str) -> bool {
+    let Ok(url) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.as_str() == raw
+        && url.path_segments().and_then(|mut p| p.next_back()) == Some(filename)
+}
 
 /// The exact solve result is data, not permission to fetch or install it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -882,7 +892,6 @@ impl PythonLockModel {
             graphs: by_group.into_values().collect(),
             builds: Vec::new(),
             conda: Vec::new(),
-            mixed: Vec::new(),
             locators: None,
         })
     }
@@ -1238,20 +1247,6 @@ fn validate_owned(model: &PythonLockModel, limits: LockModelLimits) -> LockModel
         count(raw.len(), limits.max_document_bytes, LockLimit::DocumentBytes)?;
         charge(&mut usage.utf8, raw.len(), limits.max_total_utf8_bytes, LockLimit::TotalUtf8Bytes)?;
     }
-    count(model.mixed.len(), limits.max_groups, LockLimit::Groups)?;
-    let mut mixed_keys = BTreeSet::new();
-    for graph in &model.mixed {
-        if !mixed_keys.insert((&graph.config_scope, &graph.group, graph.target_fingerprint)) {
-            return Err(LockModelError::Duplicate(LockIdentity::Group));
-        }
-        group_shape(graph.root_declarations.len(), graph.roots.len(), graph.nodes.len(), graph.edges.len(), limits)?;
-        charge(&mut usage.nodes, graph.nodes.len(), limits.max_total_nodes, LockLimit::TotalNodes)?;
-        charge(&mut usage.references, graph.roots.len() + graph.nodes.len() + graph.edges.len(),
-            limits.max_total_references, LockLimit::References)?;
-        let raw = serde_json::to_string(graph).map_err(|_| LockModelError::InvalidToml)?;
-        count(raw.len(), limits.max_document_bytes, LockLimit::DocumentBytes)?;
-        charge(&mut usage.utf8, raw.len(), limits.max_total_utf8_bytes, LockLimit::TotalUtf8Bytes)?;
-    }
     if let Some(locators) = &model.locators {
         count(locators.len(), limits.max_pins, LockLimit::Pins)?;
         if locators.len() != model.pins.len() { return Err(LockModelError::Reference(LockReference::NodePin)); }
@@ -1263,13 +1258,6 @@ fn validate_owned(model: &PythonLockModel, limits: LockModelLimits) -> LockModel
             if id != &hex::encode(parsed.as_bytes()) { return Err(LockModelError::IdentityMismatch); }
             let pin = pins.get(&parsed).ok_or(LockModelError::Reference(LockReference::NodePin))?;
             if !valid_registry_url(url, pin.file().filename()) { return Err(LockModelError::IdentityMismatch); }
-        }
-        for graph in &model.mixed {
-            for node in &graph.nodes {
-                if let MixedLockSource::Registry { pin, url: Some(url) } = &node.source {
-                    if locators.get(pin) != Some(url) { return Err(LockModelError::IdentityMismatch); }
-                }
-            }
         }
     }
     for pin in &model.pins {
@@ -1437,17 +1425,6 @@ fn validate_owned(model: &PythonLockModel, limits: LockModelLimits) -> LockModel
         }
         reachable(nodes.len(), &graph.roots, &graph.edges)?;
     }
-    for graph in &model.mixed {
-        for node in &graph.nodes {
-            if let MixedLockSource::Registry { pin, .. } = &node.source {
-                let id = PinId::parse_hex(pin)?;
-                if !pins.contains_key(&id) {
-                    return Err(LockModelError::Reference(LockReference::NodePin));
-                }
-                used.insert(id);
-            }
-        }
-    }
     source_builds::validate(model, &mut used, &mut usage, limits)?;
     if used.len() != pins.len() {
         return Err(LockModelError::Reference(LockReference::UnusedPin));
@@ -1468,12 +1445,6 @@ fn close_owned(
             .sort_by(|left, right| left.name.cmp(&right.name));
     }
     model.graphs.sort_by(|left, right| left.key.cmp(&right.key));
-    for graph in &mut model.mixed {
-        graph.roots.sort_by_key(|root| root.declaration_index);
-        graph.nodes.sort_by(|left, right| left.name.cmp(&right.name));
-        graph.edges.sort_by(|left, right| (&left.from, &left.to, &left.declaration).cmp(&(&right.from, &right.to, &right.declaration)));
-    }
-    model.mixed.sort_by(|left, right| (&left.config_scope, &left.group, left.target_fingerprint).cmp(&(&right.config_scope, &right.group, right.target_fingerprint)));
     Ok(model)
 }
 

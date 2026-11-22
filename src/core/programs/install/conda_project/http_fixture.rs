@@ -106,16 +106,19 @@ fn handle(
     let simple_json = matches!(
         path,
         "/p9/simple.json" | "/mixed/financial-simple.json" | "/mixed/scipy-simple.json"
-    );
+    ) || (path.starts_with("/step5/simple/") && path.ends_with(".json"));
+    let repodata_json = path.starts_with("/step5/repodata/") && path.ends_with(".json");
     let file = routes
         .as_ref()
         .and_then(|routes| routes.get(path))
-        .filter(|_| method == "GET");
+        .filter(|_| matches!(method, "GET" | "HEAD"));
     if let Some((status, path)) = file {
         if let Ok(mut file) = std::fs::File::open(path) {
             let len = file.metadata().unwrap().len();
             let content_type = if simple_json {
                 "application/vnd.pypi.simple.v1+json"
+            } else if repodata_json {
+                "application/json"
             } else {
                 "application/octet-stream"
             };
@@ -127,8 +130,10 @@ fn handle(
                 eprintln!("P8_CONDA_FIXTURE_HEADER_ERROR: {error}");
                 return;
             }
-            if let Err(error) = std::io::copy(&mut file, &mut stream) {
-                eprintln!("P8_CONDA_FIXTURE_COPY_ERROR: {error}");
+            if method == "GET" {
+                if let Err(error) = std::io::copy(&mut file, &mut stream) {
+                    eprintln!("P8_CONDA_FIXTURE_COPY_ERROR: {error}");
+                }
             }
             return;
         }

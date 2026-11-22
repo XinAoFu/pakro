@@ -1464,11 +1464,6 @@ async fn p8_real_mixed_numpy_financial_update_conflict_lifecycle() {
     let binary = PathBuf::from(std::env::var_os("PAKRO_TEST_BINARY").expect("fresh CLI required"))
         .canonicalize()
         .unwrap();
-    let original_lock = fs::read(
-        std::env::var_os("PAKRO_TEST_MIXED_ORIGINAL_LOCK")
-            .expect("saved original mixed lock required"),
-    )
-    .unwrap();
     let inputs = PathBuf::from(
         std::env::var_os("PAKRO_TEST_MIXED_CONDA_INPUTS")
             .expect("complete Conda inputs.json required"),
@@ -1735,13 +1730,34 @@ async fn p8_real_mixed_numpy_financial_update_conflict_lifecycle() {
         "PAKRO_URL_REPLACEMENTS".into(),
         serde_json::to_string(&replacements).unwrap().into(),
     );
-    // Restore the original lock from retained artifacts; only the later update resolves again.
-    fs::write(a.join("pakro.lock"), &original_lock).unwrap();
+    // Start project A from the archived pure Conda lock (offline), then add
+    // `numpy-financial` via `--update-lock` to produce a real schema-7 split lock.
+    let source_records: serde_json::Value = serde_json::from_slice(
+        &fs::read(inputs.parent().unwrap().join("source-records.json")).unwrap(),
+    )
+    .unwrap();
+    let base_conda_graph: crate::packages::python_resolution::lock_model::CondaLockGraph =
+        serde_json::from_value(source_records["graph"].clone()).unwrap();
+    let pure_conda_declaration = format!(
+        "[tools]\npython = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n[settings.python.conda]\nchannels = ['conda-forge']\n[packages.'python@{}']\nnumpy = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n",
+        python_version,
+        python.package_record.build,
+        python_version,
+        numpy.package_record.version,
+        numpy.package_record.build
+    );
+    fs::write(a.join("pakro.toml"), &pure_conda_declaration).unwrap();
+    write_pure_conda_lock(&root, &a, python, &base_conda_graph);
     let mut initial_locked = online.clone();
+    reject_network(&mut initial_locked, &proxy);
     initial_locked.insert("PAKRO_LOCKED".into(), "1".into());
     success(&binary, &a, &["install"], &initial_locked, deadline).await;
+    fs::write(a.join("pakro.toml"), &declaration).unwrap();
+    success(&binary, &a, &["install", "--update-lock"], &online, deadline).await;
     let lock = fs::read(a.join("pakro.lock")).unwrap();
-    assert_eq!(lock, original_lock, "strict initial installation changed the original lock");
+    let lock_text = String::from_utf8_lossy(&lock);
+    assert!(lock_text.contains("schema = 7"), "{lock_text}");
+    assert!(!lock_text.contains("mixed ="), "{lock_text}");
     let model =
         crate::packages::python_resolution::lock_session::decode_root(&lock, Default::default())
             .unwrap()
@@ -1759,10 +1775,12 @@ async fn p8_real_mixed_numpy_financial_update_conflict_lifecycle() {
         actual, expected,
         "Conda metadata selected records differing from supplied fixed inputs"
     );
-    assert!(
-        !model.mixed().is_empty(),
-        "mixed dependency facts missing from unified lock"
+    assert_eq!(
+        model.graphs().len(),
+        1,
+        "split PyPI graph missing from unified schema-7 lock"
     );
+    assert!(model.has_locators(), "schema-7 locators missing from lock");
     fs::write(evidence.join("original-pakro.lock"), &lock).unwrap();
     let payload = success(&binary, &a, &["where", "python"], &online, deadline).await;
     let executable = success(&binary, &a, &["which", "python"], &online, deadline).await;
@@ -1997,5 +2015,856 @@ async fn p8_real_mixed_numpy_financial_update_conflict_lifecycle() {
     .unwrap();
     eprintln!(
         "P8_MIXED_NUMPY_FINANCIAL_COMPLETE shared=true warm_zero=true cold_fixed=true update_conflict_preserved=true reclaim=true"
+    );
+}
+
+fn write_pure_conda_lock(
+    root: &Path,
+    project: &Path,
+    python: &RepoDataRecord,
+    base_graph: &crate::packages::python_resolution::lock_model::CondaLockGraph,
+) {
+    use crate::config::FrozenConfigDiscovery;
+    use crate::libraries::language::repository::LanguageInstallSpec;
+    use crate::libraries::project::snapshot::{ReadPolicy, observe_project};
+    use crate::packages::python_resolution::lock_model::PythonLockModel;
+    use crate::plugins::core::python::native::pipeline::RuntimeInstallPlan;
+
+    let mut graph = base_graph.clone();
+    let spec = LanguageInstallSpec::from_plan(
+        &RuntimeInstallPlan::from_conda_record(python).unwrap(),
+        false,
+    )
+    .unwrap();
+    graph.target_fingerprint = spec.key().target();
+    let mut discovery = FrozenConfigDiscovery::new(vec!["pakro.toml".into()]);
+    discovery.ceiling_paths = vec![root.to_path_buf()];
+    let observed = observe_project(
+        project,
+        ReadPolicy::new(discovery, Instant::now() + Duration::from_secs(30)),
+    )
+    .unwrap();
+    let fingerprint =
+        crate::programs::install::lock_document::declaration_fingerprint(&observed).unwrap();
+    let model = PythonLockModel::from_parts(&[], &[], Default::default())
+        .unwrap()
+        .with_conda(graph, Default::default())
+        .unwrap()
+        .with_declaration_fingerprint(fingerprint);
+    let mut document = model
+        .encode_projection(Default::default())
+        .unwrap()
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    document.insert("lockfile_version", toml_edit::value(4));
+    let digest: [u8; 32] = python.package_record.sha256.unwrap().into();
+    let document = format!(
+        "{}\n[[tools.python]]\nversion='{}'\nbackend='core:python'\nspecifiers=['{}']\n[tools.python.options]\nsource='conda'\nchannel='conda-forge'\nbuild='{}'\n[tools.python.platforms.macos-arm64]\ninstall='conda'\nurl='{}'\nchecksum='sha256:{}'\n",
+        document,
+        python.package_record.version,
+        python.package_record.version,
+        python.package_record.build,
+        python.url,
+        hex::encode(digest)
+    );
+    crate::lockfile::Lockfile::parse_observed(document.as_bytes()).unwrap();
+    fs::write(project.join("pakro.lock"), document).unwrap();
+}
+
+fn write_tar_gz(path: &Path, dir: &str, files: &[(&str, &[u8])]) {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(encoder);
+    for (rel, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, format!("{dir}/{rel}"), *bytes)
+            .unwrap();
+    }
+    let bytes = tar.into_inner().unwrap().finish().unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn simple_json_for_file(
+    name: &str,
+    version: &str,
+    filename: &str,
+    url: &str,
+    path: &Path,
+) -> Vec<u8> {
+    let size = fs::metadata(path).unwrap().len();
+    let digest = sha256(path);
+    serde_json::to_vec(&serde_json::json!({
+        "meta": { "api-version": "1.1" },
+        "name": name,
+        "versions": [version],
+        "files": [{
+            "filename": filename,
+            "url": url,
+            "hashes": { "sha256": digest },
+            "size": size,
+            "requires-python": ">=3.9"
+        }]
+    }))
+    .unwrap()
+}
+
+/// Real CLI Step 5 lifecycle test: Conda Python 3.13 + Conda NumPy 2.3.3 mixed
+/// with PyPI source builds (`markupsafe-3.0.2.tar.gz` real C extension +
+/// `pakro-mixed-sdist` depending on Conda `numpy>=2.0` & `markupsafe==3.0.2`).
+#[tokio::test]
+#[ignore = "requires compiled pakro CLI, archived Conda mixed inputs, and saved P6 sdist/setuptools assets"]
+async fn p8_real_mixed_conda_pypi_source_build_lifecycle() {
+    let deadline = Instant::now() + Duration::from_secs(560);
+    let binary = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_BINARY").expect("compiled pakro binary required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let inputs = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_MIXED_CONDA_INPUTS")
+            .expect("complete Conda inputs.json required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let assets_dir = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_STEP5_ASSETS_DIR")
+            .expect("saved P6 assets directory (markupsafe, setuptools, wheel) required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let evidence = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_STEP5_EVIDENCE_DIR")
+            .expect("new absolute evidence directory required"),
+    );
+    assert!(evidence.is_absolute());
+    fs::create_dir(&evidence).expect("evidence directory must not exist");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let input: serde_json::Value = serde_json::from_slice(&fs::read(&inputs).unwrap()).unwrap();
+    assert_eq!(input["complete"], true);
+    let records: Vec<RepoDataRecord> = serde_json::from_value(input["records"].clone()).unwrap();
+    let artifacts = input["artifacts"].as_array().unwrap();
+    assert_eq!(records.len(), artifacts.len());
+    let source_records: serde_json::Value = serde_json::from_slice(
+        &fs::read(inputs.parent().unwrap().join("source-records.json")).unwrap(),
+    )
+    .unwrap();
+    let base_conda_graph: crate::packages::python_resolution::lock_model::CondaLockGraph =
+        serde_json::from_value(source_records["graph"].clone()).unwrap();
+
+    let python = records
+        .iter()
+        .find(|record| record.package_record.name.as_normalized() == "python")
+        .expect("Conda closure lacks Python");
+    let numpy = records
+        .iter()
+        .find(|record| record.package_record.name.as_normalized() == "numpy")
+        .expect("Conda closure lacks numpy");
+    let python_version = python.package_record.version.to_string();
+
+    let root = tempfile::Builder::new()
+        .prefix("pakro-step5-sdist-")
+        .tempdir()
+        .unwrap()
+        .keep()
+        .canonicalize()
+        .unwrap();
+    let root_meta = fs::metadata(&root).unwrap();
+    fs::write(
+        evidence.join("fixture-owner.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "root": root,
+            "uid": root_meta.uid(),
+            "device": root_meta.dev(),
+            "inode": root_meta.ino(),
+            "binary_sha256": sha256(&binary),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let warm = root.join("warm");
+    let cold = root.join("cold");
+    let a = root.join("a");
+    let b = root.join("b");
+    let c = root.join("c");
+    let empty = root.join("empty");
+    let sdist_dir = root.join("sdists");
+    for dir in [&warm, &cold, &a, &b, &c, &empty, &sdist_dir] {
+        fs::create_dir(dir).unwrap();
+    }
+
+    // Build 3 real PEP 517 setuptools sdists locally:
+    // 1) pakro-mixed-sdist==1.0.0: depends on Conda `numpy>=2.0,<3` and PyPI sdist `markupsafe==3.0.2`.
+    // 2) pakro-conflict-sdist==1.0.0: depends on `numpy<2.0` (conflicts with Conda `numpy==2.3.3`).
+    // 3) pakro-conda-builddep==1.0.0: asks for Conda-only `numpy>=2.0` in `[build-system].requires`.
+    let mixed_sdist_path = sdist_dir.join("pakro_mixed_sdist-1.0.0.tar.gz");
+    write_tar_gz(
+        &mixed_sdist_path,
+        "pakro_mixed_sdist-1.0.0",
+        &[
+            (
+                "pyproject.toml",
+                b"[build-system]\nrequires = ['setuptools==80.9.0']\nbuild-backend = 'setuptools.build_meta'\n\
+                  [project]\nname = 'pakro-mixed-sdist'\nversion = '1.0.0'\n\
+                  dependencies = ['numpy>=2.0,<3', 'markupsafe==3.0.2']\n\
+                  [tool.setuptools]\npackages = ['pakro_mixed_sdist']\n",
+            ),
+            (
+                "pakro_mixed_sdist/__init__.py",
+                concat!(
+                    "import numpy as np\n",
+                    "import markupsafe\n",
+                    "def check():\n",
+                    "    arr = np.array([1.0, 2.0, 3.0])\n",
+                    "    escaped = str(markupsafe.escape('<ok>'))\n",
+                    "    return (np.__version__, float(arr.sum()), escaped, markupsafe._speedups.__file__)\n",
+                )
+                .as_bytes(),
+            ),
+        ],
+    );
+    let conflict_sdist_path = sdist_dir.join("pakro_conflict_sdist-1.0.0.tar.gz");
+    write_tar_gz(
+        &conflict_sdist_path,
+        "pakro_conflict_sdist-1.0.0",
+        &[
+            (
+                "pyproject.toml",
+                b"[build-system]\nrequires = ['setuptools==80.9.0']\nbuild-backend = 'setuptools.build_meta'\n\
+                  [project]\nname = 'pakro-conflict-sdist'\nversion = '1.0.0'\n\
+                  dependencies = ['numpy<2.0']\n\
+                  [tool.setuptools]\npackages = ['pakro_conflict_sdist']\n",
+            ),
+            ("pakro_conflict_sdist/__init__.py", b"VALUE = 1\n"),
+        ],
+    );
+    let builddep_sdist_path = sdist_dir.join("pakro_conda_builddep-1.0.0.tar.gz");
+    write_tar_gz(
+        &builddep_sdist_path,
+        "pakro_conda_builddep-1.0.0",
+        &[
+            (
+                "pyproject.toml",
+                b"[build-system]\nrequires = ['setuptools==80.9.0', 'numpy>=2.0']\nbuild-backend = 'setuptools.build_meta'\n\
+                  [project]\nname = 'pakro-conda-builddep'\nversion = '1.0.0'\n\
+                  [tool.setuptools]\npackages = ['pakro_conda_builddep']\n",
+            ),
+            ("pakro_conda_builddep/__init__.py", b"VALUE = 2\n"),
+        ],
+    );
+
+    let markupsafe_sdist = assets_dir.join("markupsafe-3.0.2.tar.gz");
+    let setuptools_whl = assets_dir.join("setuptools-80.9.0-py3-none-any.whl");
+    let wheel_whl = assets_dir.join("wheel-0.45.1-py3-none-any.whl");
+    for asset in [&markupsafe_sdist, &setuptools_whl, &wheel_whl] {
+        assert!(asset.exists(), "missing required asset: {}", asset.display());
+    }
+
+    let mut routes = BTreeMap::new();
+    let mut rewrites = BTreeMap::new();
+    let mut conda_archive_paths = BTreeSet::new();
+    for record in &records {
+        let name = record.identifier.to_string();
+        let item = artifacts
+            .iter()
+            .find(|item| item["filename"].as_str() == Some(name.as_str()))
+            .expect("Conda artifact missing");
+        let digest: [u8; 32] = record.package_record.sha256.unwrap().into();
+        let digest = hex::encode(digest);
+        let file = inputs
+            .parent()
+            .unwrap()
+            .join(item["relative_path"].as_str().unwrap());
+        assert_eq!(sha256(&file), digest);
+        let route = format!("/step5/conda/{digest}/{name}");
+        conda_archive_paths.insert(route.clone());
+        routes.insert(route.clone(), file);
+        rewrites.insert(record.url.to_string(), route);
+    }
+
+    let pypi_items: [(&str, &str, &str, &Path); 6] = [
+        (
+            "setuptools",
+            "80.9.0",
+            "setuptools-80.9.0-py3-none-any.whl",
+            &setuptools_whl,
+        ),
+        (
+            "wheel",
+            "0.45.1",
+            "wheel-0.45.1-py3-none-any.whl",
+            &wheel_whl,
+        ),
+        (
+            "markupsafe",
+            "3.0.2",
+            "markupsafe-3.0.2.tar.gz",
+            &markupsafe_sdist,
+        ),
+        (
+            "pakro-mixed-sdist",
+            "1.0.0",
+            "pakro_mixed_sdist-1.0.0.tar.gz",
+            &mixed_sdist_path,
+        ),
+        (
+            "pakro-conflict-sdist",
+            "1.0.0",
+            "pakro_conflict_sdist-1.0.0.tar.gz",
+            &conflict_sdist_path,
+        ),
+        (
+            "pakro-conda-builddep",
+            "1.0.0",
+            "pakro_conda_builddep-1.0.0.tar.gz",
+            &builddep_sdist_path,
+        ),
+    ];
+    for (pkg_name, version, filename, file_path) in pypi_items {
+        let file_url = format!("https://files.pythonhosted.org/packages/step5/{filename}");
+        let simple_bytes = simple_json_for_file(pkg_name, version, filename, &file_url, file_path);
+        let simple_path = sdist_dir.join(format!("{pkg_name}-simple.json"));
+        fs::write(&simple_path, simple_bytes).unwrap();
+        let simple_route = format!("/step5/simple/{pkg_name}.json");
+        let file_route = format!("/step5/files/{filename}");
+        routes.insert(simple_route.clone(), simple_path);
+        routes.insert(file_route.clone(), file_path.to_path_buf());
+        rewrites.insert(format!("https://pypi.org/simple/{pkg_name}/"), simple_route);
+        rewrites.insert(file_url, file_route);
+    }
+    // Explicitly serve 404 for `/simple/numpy/` so build-dep isolation fails deterministically
+    // without touching public PyPI.
+    let missing_body = sdist_dir.join("missing.txt");
+    fs::write(&missing_body, b"not found").unwrap();
+    rewrites.insert(
+        "https://pypi.org/simple/numpy/".into(),
+        "/step5/missing".into(),
+    );
+    let mut responses: BTreeMap<String, (u16, PathBuf)> = routes
+        .into_iter()
+        .map(|(route, path)| (route, (200, path)))
+        .collect();
+    responses.insert("/step5/missing".into(), (404, missing_body));
+
+    let server = http_fixture::Server::start_responses(Some(responses));
+    let proxy = http_fixture::Server::start(None);
+    let mut replacements: BTreeMap<_, _> = rewrites
+        .into_iter()
+        .map(|(url, route)| (url, format!("{}{route}", server.url())))
+        .collect();
+    replacements.insert(
+        r"regex:^https?://[^?#]+\.(?:conda|tar\.bz2)(?:\?.*)?$".into(),
+        format!("{}/input-drift", server.url()),
+    );
+
+    let pure_conda_decl = format!(
+        "[tools]\npython = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n\
+         [settings.python.conda]\nchannels = ['conda-forge']\n\
+         [packages.'python@{}']\n\
+         numpy = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n",
+        python_version,
+        python.package_record.build,
+        python_version,
+        numpy.package_record.version,
+        numpy.package_record.build,
+    );
+    let mixed_decl = format!(
+        "{pure_conda_decl}pakro-mixed-sdist = {{ version = '1.0.0', source = 'pypi' }}\n"
+    );
+    for project in [&b, &c] {
+        fs::write(project.join("pakro.toml"), &mixed_decl).unwrap();
+    }
+
+    let mut online = environment(&root, &warm, false);
+    online.insert(
+        "PAKRO_URL_REPLACEMENTS".into(),
+        serde_json::to_string(&replacements).unwrap().into(),
+    );
+    // 1. Seed pure Conda Python 3.13 + NumPy 2.3.3 strictly offline.
+    fs::write(a.join("pakro.toml"), &pure_conda_decl).unwrap();
+    write_pure_conda_lock(&root, &a, python, &base_conda_graph);
+    let mut initial_locked = online.clone();
+    reject_network(&mut initial_locked, &proxy);
+    initial_locked.insert("PAKRO_LOCKED".into(), "1".into());
+    success(&binary, &a, &["install"], &initial_locked, deadline).await;
+
+    // 2. Add PyPI sdist `pakro-mixed-sdist==1.0.0` (which pulls in real C-extension
+    //    `markupsafe==3.0.2` sdist + Conda `numpy==2.3.3`) and run `--update-lock`.
+    fs::write(a.join("pakro.toml"), &mixed_decl).unwrap();
+    success(&binary, &a, &["install", "--update-lock"], &online, deadline).await;
+    let lock = fs::read(a.join("pakro.lock")).unwrap();
+    fs::write(evidence.join("pakro.lock"), &lock).unwrap();
+    let lock_text = String::from_utf8_lossy(&lock);
+    assert!(lock_text.contains("schema = 7"), "{lock_text}");
+    assert!(!lock_text.contains("mixed ="), "{lock_text}");
+    let model =
+        crate::packages::python_resolution::lock_session::decode_root(&lock, Default::default())
+            .unwrap()
+            .unwrap();
+    assert_eq!(model.conda().len(), 1);
+    assert_eq!(model.graphs().len(), 1);
+    assert_eq!(model.builds().len(), 2, "expected 2 built sdists (markupsafe + pakro-mixed-sdist)");
+    assert!(model.has_locators());
+    assert_eq!(model.graphs()[0].nodes().len(), 2);
+    assert_eq!(model.graphs()[0].edges().len(), 1);
+    assert_eq!(model.graphs()[0].edges()[0].from(), "pakro-mixed-sdist");
+    assert_eq!(model.graphs()[0].edges()[0].to(), "markupsafe");
+
+    // 3. Execute Python checking Conda NumPy + compiled C extension markupsafe._speedups + pakro_mixed_sdist.
+    let payload = success(&binary, &a, &["where", "python"], &online, deadline).await;
+    let executable = success(&binary, &a, &["which", "python"], &online, deadline).await;
+    let smoke = concat!(
+        "import numpy as n, pakro_mixed_sdist as m; ",
+        "ver, total, escaped, speedups = m.check(); ",
+        "assert ver == '2.3.3' and abs(total - 6.0) < 1e-9 and escaped == '&lt;ok&gt;'; ",
+        "assert speedups.endswith('.so'), speedups; ",
+        "x = n.linalg.solve(n.array([[3.0, 1.0], [1.0, 2.0]]), n.array([9.0, 8.0])); ",
+        "assert n.all(n.abs(x - [2.0, 3.0]) < 1e-12); ",
+        "print('step5-sdist-ok')",
+    );
+    assert_eq!(
+        success(
+            Path::new(executable.trim()),
+            &a,
+            &["-B", "-c", smoke],
+            &online,
+            deadline
+        )
+        .await
+        .trim(),
+        "step5-sdist-ok"
+    );
+
+    // 4. Warm restore (A re-install + B share with empty cache and rejecting proxy): 0 requests!
+    let mut blocked = online.clone();
+    reject_network(&mut blocked, &proxy);
+    blocked.insert("PAKRO_LOCKED".into(), "1".into());
+    let empty_cache = warm.join("empty-cache");
+    fs::create_dir(&empty_cache).unwrap();
+    fs::set_permissions(&empty_cache, fs::Permissions::from_mode(0o700)).unwrap();
+    blocked.insert("PAKRO_CACHE_DIR".into(), empty_cache.into_os_string());
+    let warm_mirror = server.requests().len();
+    let warm_proxy = proxy.requests().len();
+    success(&binary, &a, &["install"], &blocked, deadline).await;
+    fs::write(b.join("pakro.lock"), &lock).unwrap();
+    success(&binary, &b, &["install"], &blocked, deadline).await;
+    let b_payload = success(&binary, &b, &["where", "python"], &blocked, deadline).await;
+    assert_eq!(b_payload.trim(), payload.trim());
+    let b_python = success(&binary, &b, &["which", "python"], &blocked, deadline).await;
+    assert_eq!(
+        success(
+            Path::new(b_python.trim()),
+            &b,
+            &["-B", "-c", smoke],
+            &blocked,
+            deadline
+        )
+        .await
+        .trim(),
+        "step5-sdist-ok"
+    );
+    assert_eq!(
+        server.requests().len(),
+        warm_mirror,
+        "warm restore fetched an artifact"
+    );
+    assert_eq!(
+        proxy.requests().len(),
+        warm_proxy,
+        "warm restore attempted external network"
+    );
+
+    // 5. Strict cold restore on fresh storage (`PAKRO_LOCKED=1`, rejecting proxy):
+    //    must rebuild both sdists deterministically without querying any PyPI Simple index!
+    fs::write(c.join("pakro.lock"), &lock).unwrap();
+    let mut cold_env = environment(&root, &cold, false);
+    reject_network(&mut cold_env, &proxy);
+    cold_env.insert(
+        "PAKRO_URL_REPLACEMENTS".into(),
+        serde_json::to_string(&replacements).unwrap().into(),
+    );
+    cold_env.insert("PAKRO_LOCKED".into(), "1".into());
+    success(&binary, &c, &["install"], &cold_env, deadline).await;
+    let c_python = success(&binary, &c, &["which", "python"], &cold_env, deadline).await;
+    assert_eq!(
+        success(
+            Path::new(c_python.trim()),
+            &c,
+            &["-B", "-c", smoke],
+            &cold_env,
+            deadline
+        )
+        .await
+        .trim(),
+        "step5-sdist-ok"
+    );
+    assert_eq!(fs::read(c.join("pakro.lock")).unwrap(), lock);
+    assert_eq!(
+        proxy.requests().len(),
+        warm_proxy,
+        "strict cold restore attempted external network"
+    );
+    let calls = server.requests();
+    let cold_calls = &calls[warm_mirror..];
+    assert!(
+        !cold_calls.iter().any(|call| call.contains("/step5/simple/")),
+        "cold restore re-read PyPI Simple metadata: {cold_calls:?}"
+    );
+    let cold_paths: BTreeSet<_> = cold_calls
+        .iter()
+        .map(|line| line.split_whitespace().nth(1).unwrap().to_owned())
+        .collect();
+    let mut expected_cold = conda_archive_paths;
+    for pin in model.pins() {
+        expected_cold.insert(format!("/step5/files/{}", pin.file().filename()));
+    }
+    assert!(expected_cold.contains("/step5/files/markupsafe-3.0.2.tar.gz"));
+    assert!(expected_cold.contains("/step5/files/pakro_mixed_sdist-1.0.0.tar.gz"));
+    assert!(expected_cold.contains("/step5/files/setuptools-80.9.0-py3-none-any.whl"));
+    assert_eq!(
+        cold_paths, expected_cold,
+        "cold restore did not fetch exactly the locked Conda + sdist + build-input archives"
+    );
+
+    // 6. Verify uninstall protection, forget A & B, and full reclaim!
+    let catalog = warm.join("data/projects/.control/catalog/projects");
+    let before_catalog = fs::read(&catalog).unwrap();
+    let payload_path = PathBuf::from(payload.trim());
+    let instance = payload_path
+        .parent()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        !run(
+            &binary,
+            &empty,
+            &["uninstall", "--instance", instance, "--dry-run"],
+            &blocked,
+            deadline
+        )
+        .await
+        .status
+        .success()
+    );
+    let projects: serde_json::Value = serde_json::from_slice(&before_catalog).unwrap();
+    let ids = projects["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| {
+            (
+                project["root"].as_str().unwrap().to_owned(),
+                project["project"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    success(
+        &binary,
+        &empty,
+        &["project", "forget", &ids[a.to_str().unwrap()]],
+        &blocked,
+        deadline,
+    )
+    .await;
+    success(&binary, &empty, &["prune"], &blocked, deadline).await;
+    assert_eq!(
+        success(
+            Path::new(b_python.trim()),
+            &b,
+            &["-B", "-c", smoke],
+            &blocked,
+            deadline
+        )
+        .await
+        .trim(),
+        "step5-sdist-ok"
+    );
+    success(
+        &binary,
+        &empty,
+        &["project", "forget", &ids[b.to_str().unwrap()]],
+        &blocked,
+        deadline,
+    )
+    .await;
+    success(&binary, &empty, &["prune"], &blocked, deadline).await;
+    assert!(!payload_path.exists());
+    assert!(
+        !warm.join("manager-invocations").exists() && !cold.join("manager-invocations").exists()
+    );
+    fs::write(
+        evidence.join("mirror-requests.json"),
+        serde_json::to_vec_pretty(&server.requests()).unwrap(),
+    )
+    .unwrap();
+    eprintln!(
+        "P8_MIXED_CONDA_PYPI_SDIST_COMPLETE split_schema7=true native_c_ext=true warm_zero=true cold_rebuild=true reclaim=true"
+    );
+}
+
+/// Real CLI Step 5 negative boundary test:
+/// 1) PyPI sdist conflicting with fixed Conda `numpy==2.3.3` must fail and preserve lock/catalog.
+/// 2) Conda packages must NEVER satisfy PEP 517 `[build-system].requires` (Boundary 2 isolation).
+#[tokio::test]
+#[ignore = "requires compiled pakro CLI, archived Conda mixed inputs, and saved P6 sdist/setuptools assets"]
+async fn p8_real_mixed_conda_pypi_sdist_negative_boundaries() {
+    let deadline = Instant::now() + Duration::from_secs(560);
+    let binary = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_BINARY").expect("compiled pakro binary required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let inputs = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_MIXED_CONDA_INPUTS")
+            .expect("complete Conda inputs.json required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let assets_dir = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_STEP5_ASSETS_DIR")
+            .expect("saved P6 assets directory (markupsafe, setuptools, wheel) required"),
+    )
+    .canonicalize()
+    .unwrap();
+    let evidence = PathBuf::from(
+        std::env::var_os("PAKRO_TEST_STEP5_EVIDENCE_DIR")
+            .expect("new absolute evidence directory required"),
+    );
+    assert!(evidence.is_absolute());
+    fs::create_dir(&evidence).expect("evidence directory must not exist");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let input: serde_json::Value = serde_json::from_slice(&fs::read(&inputs).unwrap()).unwrap();
+    let records: Vec<RepoDataRecord> = serde_json::from_value(input["records"].clone()).unwrap();
+    let artifacts = input["artifacts"].as_array().unwrap();
+    let source_records: serde_json::Value = serde_json::from_slice(
+        &fs::read(inputs.parent().unwrap().join("source-records.json")).unwrap(),
+    )
+    .unwrap();
+    let base_conda_graph: crate::packages::python_resolution::lock_model::CondaLockGraph =
+        serde_json::from_value(source_records["graph"].clone()).unwrap();
+    let python = records
+        .iter()
+        .find(|record| record.package_record.name.as_normalized() == "python")
+        .unwrap();
+    let numpy = records
+        .iter()
+        .find(|record| record.package_record.name.as_normalized() == "numpy")
+        .unwrap();
+    let python_version = python.package_record.version.to_string();
+
+    let root = tempfile::Builder::new()
+        .prefix("pakro-step5-neg-")
+        .tempdir()
+        .unwrap()
+        .keep()
+        .canonicalize()
+        .unwrap();
+    let warm = root.join("warm");
+    let a = root.join("a");
+    let sdist_dir = root.join("sdists");
+    for dir in [&warm, &a, &sdist_dir] {
+        fs::create_dir(dir).unwrap();
+    }
+
+    let conflict_sdist_path = sdist_dir.join("pakro_conflict_sdist-1.0.0.tar.gz");
+    write_tar_gz(
+        &conflict_sdist_path,
+        "pakro_conflict_sdist-1.0.0",
+        &[
+            (
+                "pyproject.toml",
+                b"[build-system]\nrequires = ['setuptools==80.9.0']\nbuild-backend = 'setuptools.build_meta'\n\
+                  [project]\nname = 'pakro-conflict-sdist'\nversion = '1.0.0'\n\
+                  dependencies = ['numpy<2.0']\n\
+                  [tool.setuptools]\npackages = ['pakro_conflict_sdist']\n",
+            ),
+            ("pakro_conflict_sdist/__init__.py", b"VALUE = 1\n"),
+        ],
+    );
+    let builddep_sdist_path = sdist_dir.join("pakro_conda_builddep-1.0.0.tar.gz");
+    write_tar_gz(
+        &builddep_sdist_path,
+        "pakro_conda_builddep-1.0.0",
+        &[
+            (
+                "pyproject.toml",
+                b"[build-system]\nrequires = ['setuptools==80.9.0', 'numpy>=2.0']\nbuild-backend = 'setuptools.build_meta'\n\
+                  [project]\nname = 'pakro-conda-builddep'\nversion = '1.0.0'\n\
+                  [tool.setuptools]\npackages = ['pakro_conda_builddep']\n",
+            ),
+            ("pakro_conda_builddep/__init__.py", b"VALUE = 2\n"),
+        ],
+    );
+    let setuptools_whl = assets_dir.join("setuptools-80.9.0-py3-none-any.whl");
+
+    let mut routes = BTreeMap::new();
+    let mut rewrites = BTreeMap::new();
+    for record in &records {
+        let name = record.identifier.to_string();
+        let item = artifacts
+            .iter()
+            .find(|item| item["filename"].as_str() == Some(name.as_str()))
+            .unwrap();
+        let digest: [u8; 32] = record.package_record.sha256.unwrap().into();
+        let digest = hex::encode(digest);
+        let file = inputs
+            .parent()
+            .unwrap()
+            .join(item["relative_path"].as_str().unwrap());
+        let route = format!("/step5/conda/{digest}/{name}");
+        routes.insert(route.clone(), file);
+        rewrites.insert(record.url.to_string(), route);
+    }
+    for (pkg_name, version, filename, file_path) in [
+        (
+            "setuptools",
+            "80.9.0",
+            "setuptools-80.9.0-py3-none-any.whl",
+            &setuptools_whl,
+        ),
+        (
+            "pakro-conflict-sdist",
+            "1.0.0",
+            "pakro_conflict_sdist-1.0.0.tar.gz",
+            &conflict_sdist_path,
+        ),
+        (
+            "pakro-conda-builddep",
+            "1.0.0",
+            "pakro_conda_builddep-1.0.0.tar.gz",
+            &builddep_sdist_path,
+        ),
+    ] {
+        let file_url = format!("https://files.pythonhosted.org/packages/step5/{filename}");
+        let simple_bytes = simple_json_for_file(pkg_name, version, filename, &file_url, file_path);
+        let simple_path = sdist_dir.join(format!("{pkg_name}-simple.json"));
+        fs::write(&simple_path, simple_bytes).unwrap();
+        let simple_route = format!("/step5/simple/{pkg_name}.json");
+        let file_route = format!("/step5/files/{filename}");
+        routes.insert(simple_route.clone(), simple_path);
+        routes.insert(file_route.clone(), file_path.to_path_buf());
+        rewrites.insert(format!("https://pypi.org/simple/{pkg_name}/"), simple_route);
+        rewrites.insert(file_url, file_route);
+    }
+    let missing_body = sdist_dir.join("missing.txt");
+    fs::write(&missing_body, b"not found").unwrap();
+    rewrites.insert(
+        "https://pypi.org/simple/numpy/".into(),
+        "/step5/missing".into(),
+    );
+    let mut responses: BTreeMap<String, (u16, PathBuf)> = routes
+        .into_iter()
+        .map(|(route, path)| (route, (200, path)))
+        .collect();
+    responses.insert("/step5/missing".into(), (404, missing_body));
+
+    let server = http_fixture::Server::start_responses(Some(responses));
+    let proxy = http_fixture::Server::start(None);
+    let mut replacements: BTreeMap<_, _> = rewrites
+        .into_iter()
+        .map(|(url, route)| (url, format!("{}{route}", server.url())))
+        .collect();
+    replacements.insert(
+        r"regex:^https?://[^?#]+\.(?:conda|tar\.bz2)(?:\?.*)?$".into(),
+        format!("{}/input-drift", server.url()),
+    );
+
+    let pure_conda_decl = format!(
+        "[tools]\npython = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n\
+         [settings.python.conda]\nchannels = ['conda-forge']\n\
+         [packages.'python@{}']\n\
+         numpy = {{ version = '{}', source = 'conda', channel = 'conda-forge', build = '{}' }}\n",
+        python_version,
+        python.package_record.build,
+        python_version,
+        numpy.package_record.version,
+        numpy.package_record.build,
+    );
+
+    // 1. Seed pure Conda Python 3.13 + NumPy 2.3.3 strictly offline.
+    let mut online = environment(&root, &warm, false);
+    online.insert(
+        "PAKRO_URL_REPLACEMENTS".into(),
+        serde_json::to_string(&replacements).unwrap().into(),
+    );
+    fs::write(a.join("pakro.toml"), &pure_conda_decl).unwrap();
+    write_pure_conda_lock(&root, &a, python, &base_conda_graph);
+    let mut initial_locked = online.clone();
+    reject_network(&mut initial_locked, &proxy);
+    initial_locked.insert("PAKRO_LOCKED".into(), "1".into());
+    success(&binary, &a, &["install"], &initial_locked, deadline).await;
+
+    let catalog = warm.join("data/projects/.control/catalog/projects");
+    let before_catalog = fs::read(&catalog).unwrap();
+    let before_lock = fs::read(a.join("pakro.lock")).unwrap();
+
+    // 2. Negative test A: sdist conflicting with Conda `numpy==2.3.3` must fail and preserve lock/catalog.
+    fs::write(
+        a.join("pakro.toml"),
+        format!("{pure_conda_decl}pakro-conflict-sdist = {{ version = '1.0.0', source = 'pypi' }}\n"),
+    )
+    .unwrap();
+    let conflict_out = run(
+        &binary,
+        &a,
+        &["install", "--update-lock"],
+        &online,
+        deadline,
+    )
+    .await;
+    assert!(
+        !conflict_out.status.success(),
+        "sdist conflicting with fixed Conda numpy unexpectedly succeeded"
+    );
+    let conflict_err = String::from_utf8_lossy(&conflict_out.stderr).to_lowercase();
+    assert!(
+        conflict_err.contains("numpy"),
+        "conflict error did not mention numpy: {conflict_err}"
+    );
+    assert_eq!(fs::read(a.join("pakro.lock")).unwrap(), before_lock);
+    assert_eq!(fs::read(&catalog).unwrap(), before_catalog);
+
+    // 3. Negative test B: Conda must NOT satisfy `[build-system].requires` (Boundary 2).
+    fs::write(
+        a.join("pakro.toml"),
+        format!("{pure_conda_decl}pakro-conda-builddep = {{ version = '1.0.0', source = 'pypi' }}\n"),
+    )
+    .unwrap();
+    let builddep_out = run(
+        &binary,
+        &a,
+        &["install", "--update-lock"],
+        &online,
+        deadline,
+    )
+    .await;
+    assert!(
+        !builddep_out.status.success(),
+        "Conda package unexpectedly satisfied PyPI build-system.requires"
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|call| call.contains("/step5/missing")),
+        "build-dep isolation did not query PyPI Simple for numpy instead of reusing Conda: {:?}",
+        server.requests()
+    );
+    assert_eq!(fs::read(a.join("pakro.lock")).unwrap(), before_lock);
+    assert_eq!(fs::read(&catalog).unwrap(), before_catalog);
+    fs::write(
+        evidence.join("mirror-requests.json"),
+        serde_json::to_vec_pretty(&server.requests()).unwrap(),
+    )
+    .unwrap();
+    eprintln!(
+        "P8_MIXED_CONDA_PYPI_SDIST_NEGATIVES_COMPLETE conflict=true builddep_isolated=true preserved=true"
     );
 }

@@ -547,12 +547,13 @@ fn commit_package_selection_inner(
         )?
         .context("prepared project lock has no exact Python graph")?;
         source_locators = locators_from_model(&model)?;
-        if !model.mixed().is_empty() {
+        if !model.conda().is_empty() && !model.graphs().is_empty() {
             crate::programs::install::mixed::validate_held_metadata(
                 &context,
                 &model,
                 layout.language_lease(),
                 &layout,
+                Some(&graph),
             )?;
         }
     } else {
@@ -568,9 +569,13 @@ fn commit_package_selection_inner(
                 bytes,
                 Default::default(),
             )? {
-                if !model.mixed().is_empty() {
+                if !model.conda().is_empty() && !model.graphs().is_empty() {
                     crate::programs::install::mixed::validate_held_metadata(
-                        &context, &model, layout.language_lease(), &layout,
+                        &context,
+                        &model,
+                        layout.language_lease(),
+                        &layout,
+                        Some(&graph),
                     )?;
                 }
                 if let Some(urls) = locators_from_model(&model)? {
@@ -909,7 +914,7 @@ pub(crate) fn validate_conda_lock(
     };
     use std::str::FromStr;
     ensure!(
-        model.graphs().is_empty() && model.conda().len() == 1 && model.mixed().len() <= 1,
+        model.conda().len() == 1 && model.graphs().len() <= 1,
         "ambiguous Conda project lock"
     );
     let locked = &model.conda()[0];
@@ -1028,11 +1033,11 @@ pub(crate) fn validate_conda_lock(
         declared == locked_roots,
         "Conda lock roots differ from the project declarations"
     );
-    if let Some(mixed) = model.mixed().first() {
+    if let Some(py_graph) = model.graphs().first() {
         ensure!(
-            mixed.language == language.key().fingerprint()
-                && mixed.target_fingerprint == language.key().target()
-                && mixed.root_declarations == python_declarations,
+            *py_graph.key() == crate::programs::install::lock::group_key(language)?
+                && py_graph.runtime() == crate::programs::install::lock::runtime_pin(language)?
+                && py_graph.root_declarations() == python_declarations,
             "mixed lock differs from project declarations or held Python"
         );
         validate_mixed_catalog(model, graph)?;
@@ -1109,28 +1114,23 @@ pub(crate) fn validate_conda_lock(
     Ok(())
 }
 
-/// Match the locked distribution graph to actual package owners and catalog edges.
+/// Match split Conda + PyPI lock graphs to actual package owners and catalog edges.
 pub(crate) fn validate_mixed_catalog(
     model: &crate::packages::python_resolution::lock_model::PythonLockModel,
     graph: &crate::packages::python_environment::model::PackageGraphRecord,
 ) -> Result<()> {
-    use crate::packages::python_resolution::lock_model::MixedLockSource;
+    use crate::packages::python_resolution::lock_model::RegistryArtifactKind;
     use rattler_conda_types::{MatchSpec, ParseStrictness};
     use std::collections::{BTreeMap, BTreeSet};
 
     ensure!(
-        model.conda().len() == 1 && model.mixed().len() == 1,
+        model.conda().len() == 1 && model.graphs().len() == 1,
         "ambiguous mixed lock"
     );
     let locked = &model.conda()[0];
-    let mixed = &model.mixed()[0];
-    ensure!(
-        mixed.config_scope == locked.config_scope
-            && mixed.group == locked.group
-            && mixed.target_fingerprint == locked.target_fingerprint,
-        "mixed graph belongs to another Conda graph"
-    );
+    let py_graph = &model.graphs()[0];
     let mut conda = BTreeMap::new();
+    let mut conda_indices = BTreeSet::new();
     for record in &locked.records {
         let name = record.package_record.name.as_normalized();
         if name == "python" {
@@ -1151,42 +1151,67 @@ pub(crate) fn validate_mixed_catalog(
             conda.insert(name.to_owned(), index).is_none(),
             "duplicate Conda package"
         );
+        conda_indices.insert(index);
     }
-    let mut owners = BTreeMap::new();
+    let mut pypi_by_name = BTreeMap::new();
     let mut registry = BTreeSet::new();
-    for distribution in &mixed.nodes {
-        let (source, is_conda) = match &distribution.source {
-            MixedLockSource::Conda { source_pin, .. } => (source_pin, true),
-            MixedLockSource::Registry { pin, .. } => (pin, false),
-        };
-        let mut found =
-            graph.nodes.iter().enumerate().filter(|(_, node)| {
-                node.source_pin == *source && node.pin.conda.is_some() == is_conda
-            });
+    for locked_node in py_graph.nodes() {
+        let pin_hex = hex::encode(locked_node.source_pin().as_bytes());
+        let content = model
+            .pins()
+            .iter()
+            .find(|pin| pin.id() == locked_node.source_pin())
+            .context("locked PyPI artifact pin is missing")?;
+        let mut found = graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.pin.conda.is_none() && node.source_pin == pin_hex);
         let (index, node) = found
             .next()
-            .context("mixed distribution owner is absent from catalog")?;
+            .context("locked PyPI package is absent from catalog")?;
         ensure!(
             found.next().is_none(),
-            "mixed distribution owner is ambiguous"
+            "locked PyPI package is ambiguous in catalog"
         );
-        if !is_conda {
-            ensure!(
-                node.name == distribution.name && node.version == distribution.version,
-                "registry distribution differs from catalog package"
-            );
-            registry.insert(index);
-        }
         ensure!(
-            owners.insert(distribution.name.as_str(), index).is_none(),
-            "duplicate mixed distribution"
+            node.name == locked_node.name()
+                && node.version == locked_node.version()
+                && node.pin.registry == content.file().registry_id()
+                && node.pin.base == *content.file().canonical_base_fingerprint()
+                && node.pin.filename == content.file().filename()
+                && node.pin.size == content.size(),
+            "registry distribution differs from catalog package"
+        );
+        match content.file().kind() {
+            RegistryArtifactKind::Wheel => {
+                ensure!(
+                    node.pin.build.is_none() && node.artifact == content.digest().to_string(),
+                    "catalog wheel differs from locked pin"
+                );
+            }
+            RegistryArtifactKind::Sdist => {
+                let build = model
+                    .source_build(locked_node.source_pin())
+                    .context("locked sdist build record is missing")?;
+                ensure!(
+                    node.pin.build.as_ref() == Some(build)
+                        && node.artifact == build.output_digest,
+                    "catalog built sdist differs from locked build record"
+                );
+            }
+        }
+        registry.insert(index);
+        ensure!(
+            pypi_by_name.insert(locked_node.name(), index).is_none(),
+            "duplicate PyPI distribution"
         );
     }
     ensure!(
         conda.len() + registry.len() == graph.nodes.len(),
         "catalog has packages outside the mixed lock"
     );
-    let mut roots = BTreeSet::new();
+    let mut required_roots = BTreeSet::new();
     let python = locked
         .records
         .iter()
@@ -1200,22 +1225,26 @@ pub(crate) fn validate_mixed_catalog(
             .context("Conda root needs an exact name")?
             .as_normalized();
         if let Some(index) = conda.get(name) {
-            roots.insert(*index);
+            required_roots.insert(*index);
         }
     }
-    for root in &mixed.roots {
-        roots.insert(
-            *owners
-                .get(root.node.as_str())
-                .context("mixed root owner is missing")?,
+    for root in py_graph.roots() {
+        required_roots.insert(
+            *pypi_by_name
+                .get(root.node())
+                .context("mixed PyPI root owner is missing")?,
         );
     }
     let actual_roots = graph.roots.iter().copied().collect::<BTreeSet<_>>();
     ensure!(
-        actual_roots.len() == graph.roots.len() && actual_roots == roots,
+        actual_roots.len() == graph.roots.len()
+            && required_roots.is_subset(&actual_roots)
+            && actual_roots
+                .difference(&required_roots)
+                .all(|index| conda_indices.contains(index)),
         "mixed catalog roots differ from the lock"
     );
-    let mut edges = BTreeSet::new();
+    let mut expected_conda_edges = BTreeSet::new();
     for record in &locked.records {
         let Some(&from) = conda.get(record.package_record.name.as_normalized()) else {
             continue;
@@ -1228,28 +1257,44 @@ pub(crate) fn validate_mixed_catalog(
                 .context("Conda dependency needs an exact name")?
                 .as_normalized();
             if let Some(&to) = conda.get(name) {
-                edges.insert((from, to, raw.clone()));
+                expected_conda_edges.insert((from, to, raw.clone()));
             }
         }
     }
-    for edge in &mixed.edges {
-        let from = *owners
-            .get(edge.from.as_str())
-            .context("mixed edge source is missing")?;
-        let to = *owners
-            .get(edge.to.as_str())
-            .context("mixed edge target is missing")?;
+    let mut expected_pypi_edges = BTreeSet::new();
+    for edge in py_graph.edges() {
+        let from = *pypi_by_name
+            .get(edge.from())
+            .context("locked PyPI edge source is missing")?;
+        let to = *pypi_by_name
+            .get(edge.to())
+            .context("locked PyPI edge target is missing")?;
         if from != to {
-            edges.insert((from, to, edge.declaration.clone()));
+            expected_pypi_edges.insert((from, to, edge.declaration().to_owned()));
         }
     }
-    let actual = graph
-        .edges
-        .iter()
-        .map(|edge| (edge.from, edge.to, edge.declaration.clone()))
-        .collect::<BTreeSet<_>>();
+    let mut actual_conda_edges = BTreeSet::new();
+    let mut actual_pypi_edges = BTreeSet::new();
+    let mut seen_edges = BTreeSet::new();
+    for edge in &graph.edges {
+        ensure!(
+            seen_edges.insert((edge.from, edge.to, edge.declaration.clone())),
+            "duplicate edge in mixed catalog"
+        );
+        let from_conda = conda_indices.contains(&edge.from);
+        let to_conda = conda_indices.contains(&edge.to);
+        ensure!(
+            !(from_conda && !to_conda),
+            "Conda package cannot depend on a PyPI package in catalog"
+        );
+        if from_conda && to_conda {
+            actual_conda_edges.insert((edge.from, edge.to, edge.declaration.clone()));
+        } else if !from_conda && !to_conda {
+            actual_pypi_edges.insert((edge.from, edge.to, edge.declaration.clone()));
+        }
+    }
     ensure!(
-        actual.len() == graph.edges.len() && actual == edges,
+        actual_conda_edges == expected_conda_edges && actual_pypi_edges == expected_pypi_edges,
         "mixed catalog edges differ from the locked Conda and Python graphs"
     );
     Ok(())

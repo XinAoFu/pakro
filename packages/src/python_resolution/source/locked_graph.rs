@@ -15,7 +15,8 @@ pub(crate) use build_inputs::{
 };
 pub(crate) use target::{FrozenRegistryTarget, FrozenTargetLimits};
 
-use super::registry_depot::{RegistryMetadataOwner, RegistryPreparedPlan};
+use super::registry_depot::conda_metadata::CondaDistribution;
+use super::registry_depot::{MixedRegistryPreparedPlan, RegistryMetadataOwner, RegistryPreparedPlan};
 use super::replay::metadata::{LockedMetadataError, LockedWheelCandidate};
 use super::replay::{LockedRegistryArtifact, LockedReplayError};
 use super::*;
@@ -133,6 +134,7 @@ pub(crate) struct LockedRegistryReplay<'lock, 'config> {
     target: FrozenRegistryTarget,
     context: LockedGraphContext<'config>,
     owners: BTreeMap<CandidateKey, RegistryMetadataOwner<'lock>>,
+    conda: BTreeMap<CandidateKey, CondaDistribution<'lock>>,
     bindings: BTreeMap<String, CandidateKey>,
     nodes: Vec<LockedGraphNode<'lock>>,
     retained_utf8: usize,
@@ -165,6 +167,16 @@ impl<'lock, 'config> LockedRegistryReplay<'lock, 'config> {
         context: LockedGraphContext<'config>,
     ) -> Result<Self, LockedGraphError> {
         begin::new(root, key, raw_roots, target, context)
+    }
+    pub(crate) fn new_with_conda(
+        root: &'lock BoundPythonLock,
+        key: &GroupKey,
+        raw_roots: &[&str],
+        target: &FrozenRegistryTarget,
+        context: LockedGraphContext<'config>,
+        conda: Vec<CondaDistribution<'lock>>,
+    ) -> Result<Self, LockedGraphError> {
+        begin::new_with_conda(root, key, raw_roots, target, context, conda)
     }
     pub(crate) async fn prepare(
         self,
@@ -203,6 +215,7 @@ pub(crate) struct LockedPreparedPlan<'lock> {
     root_scopes: Option<Vec<OwnedRootMarkerScope>>,
     target: FrozenRegistryTarget,
     owners: BTreeMap<CandidateKey, RegistryMetadataOwner<'lock>>,
+    conda: BTreeMap<CandidateKey, CondaDistribution<'lock>>,
     bindings: BTreeMap<String, CandidateKey>,
     derived: DerivedGraphData,
     deadline: Instant,
@@ -253,6 +266,9 @@ impl LockedPreparedPlan<'_> {
                 .recheck_for(root)
                 .map_err(|_| LockedGraphError::Revoked)?;
         }
+        for owner in self.conda.values() {
+            owner.recheck().map_err(|_| LockedGraphError::Revoked)?;
+        }
         Ok(())
     }
 }
@@ -263,6 +279,9 @@ impl<'lock> LockedPreparedPlan<'lock> {
         self,
     ) -> Result<RegistryPreparedPlan<'lock>, LockedGraphError> {
         self.recheck_for(self.root)?;
+        if !self.conda.is_empty() {
+            return Err(LockedGraphError::GraphMismatch);
+        }
         if Instant::now() >= self.deadline {
             return Err(LockedGraphError::Deadline);
         }
@@ -272,6 +291,26 @@ impl<'lock> LockedPreparedPlan<'lock> {
             self.root_scopes,
             self.target,
             self.owners,
+            self.derived,
+            self.deadline,
+            self.retained_utf8,
+        )
+    }
+
+    pub(crate) fn into_mixed_registry_plan(
+        self,
+    ) -> Result<MixedRegistryPreparedPlan<'lock>, LockedGraphError> {
+        self.recheck_for(self.root)?;
+        if Instant::now() >= self.deadline {
+            return Err(LockedGraphError::Deadline);
+        }
+        MixedRegistryPreparedPlan::from_replayed(
+            self.root,
+            self.roots,
+            self.root_scopes,
+            self.target,
+            self.owners,
+            self.conda,
             self.derived,
             self.deadline,
             self.retained_utf8,

@@ -83,7 +83,6 @@ enum Key {
     IsSdist,
     Advertised,
     Conda,
-    Mixed,
     Locators,
     Unknown,
 }
@@ -151,7 +150,6 @@ impl<'de> DeserializeSeed<'de> for KeySeed {
                     "source_is_sdist" => Key::IsSdist,
                     "advertised" => Key::Advertised,
                     "conda" => Key::Conda,
-                    "mixed" => Key::Mixed,
                     "locators" => Key::Locators,
                     _ => Key::Unknown,
                 })
@@ -723,13 +721,12 @@ record!(PythonLockModel, f, {
     let (mut schema, mut pins, mut groups, mut builds) = (None, None, None, None);
     let mut declaration_fingerprint = None;
     let mut conda = None;
-    let mut mixed = None;
     let mut locators = None;
     while let Some(key) = f.next()? {
         match key {
             Key::Schema => {
                 let value = f.value::<u64>()?;
-                if !matches!(value, 2 | 3 | 4 | 5 | 6 | 7) {
+                if !matches!(value, 2 | 3 | 4 | 5 | 7) {
                     return Err(f.ctx.fail(LockModelError::UnsupportedSchema));
                 }
                 schema = Some(value);
@@ -741,10 +738,6 @@ record!(PythonLockModel, f, {
             Key::Conda => {
                 let raw = f.text(TextMode::Conda)?;
                 conda = Some(serde_json::from_str::<Vec<CondaLockGraph>>(&raw).map_err(|_| f.bad())?);
-            }
-            Key::Mixed => {
-                let raw = f.text(TextMode::Conda)?;
-                mixed = Some(serde_json::from_str::<Vec<MixedLockGraph>>(&raw).map_err(|_| f.bad())?);
             }
             Key::Locators => {
                 let raw = f.text(TextMode::Conda)?;
@@ -763,12 +756,9 @@ record!(PythonLockModel, f, {
     if (schema == 2 && (builds.is_some() || declaration_fingerprint.is_some()))
         || (schema >= 3 && builds.is_none())
         || (schema < 5 && ((schema == 4) != native))
-        || (matches!(schema, 5 | 6) && conda.is_none())
+        || (schema == 5 && conda.is_none())
         || (schema < 5 && conda.is_some())
         || conda.as_ref().is_some_and(Vec::is_empty)
-        || ((schema == 6) && mixed.is_none())
-        || (schema < 6 && mixed.is_some())
-        || mixed.as_ref().is_some_and(Vec::is_empty)
         || ((schema == 7) != locators.is_some())
     {
         return Err(f.ctx.fail(LockModelError::UnsupportedSchema));
@@ -776,7 +766,6 @@ record!(PythonLockModel, f, {
     let model = PythonLockModel {
         declaration_fingerprint,
         conda: conda.unwrap_or_default(),
-        mixed: mixed.unwrap_or_default(),
         locators,
         pins: f.required(pins)?,
         graphs: f.required(groups)?,
@@ -790,10 +779,6 @@ record!(PythonLockModel, f, {
     let model = f.ctx.checked(checked)?;
     for graph in &model.conda {
         let checked = graph.validate_semantics();
-        f.ctx.checked(checked)?;
-    }
-    for graph in &model.mixed {
-        let checked = graph.validate(&model, f.ctx.limits);
         f.ctx.checked(checked)?;
     }
     Ok(model)

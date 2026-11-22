@@ -705,32 +705,35 @@ async fn mixed_locked_url_cold_fetch_never_reads_simple() {
         virtual_packages: vec![],
         records: vec![python],
     };
-    let graph = MixedLockGraph {
-        config_scope: String::new(),
-        group: "default".into(),
-        target_fingerprint: language.target(),
-        language: language.fingerprint(),
-        marker_semantics: "current2026".into(),
-        root_declarations: vec!["demo-pkg==1.0.0".into()],
-        roots: vec![MixedLockRoot {
-            declaration_index: 0,
-            node: "demo-pkg".into(),
-        }],
-        nodes: vec![MixedLockNode {
-            name: "demo-pkg".into(),
-            version: "1.0.0".into(),
-            source: MixedLockSource::Registry {
-                pin: hex::encode(pin.id().as_bytes()),
-                url: Some(format!("{}/files/{FILENAME}", peer.url)),
-            },
-        }],
-        edges: vec![],
+    let key = GroupKey::new("", "shared-runtime", [9u8; 32], limits).unwrap();
+    let runtime = RuntimePin::new(language.fingerprint(), 1, [9u8; 32]).unwrap();
+    let roots = [RootInput {
+        declaration_index: 0,
+        node: "demo-pkg",
+    }];
+    let nodes = [NodeInput {
+        name: "demo-pkg",
+        version: "1.0.0",
+        source_pin: pin.id(),
+    }];
+    let group = LockGraphInput {
+        key: &key,
+        semantics: LockMarkerSemantics::Current2026,
+        runtime,
+        root_declarations: &["demo-pkg==1.0.0"],
+        roots: &roots,
+        nodes: &nodes,
+        edges: &[],
     };
-    let model = PythonLockModel::from_parts(&[], &[], limits)
+    let locators = std::collections::BTreeMap::from([(
+        hex::encode(pin.id().as_bytes()),
+        format!("{}/files/{FILENAME}", peer.url),
+    )]);
+    let model = PythonLockModel::from_parts(&[pin], &[group], limits)
         .unwrap()
         .with_conda(conda, limits)
         .unwrap()
-        .with_mixed(graph, &[pin], &[], limits)
+        .with_locators(locators, limits)
         .unwrap();
     fs::write(
         &fixture.lock_path,

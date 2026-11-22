@@ -23,9 +23,8 @@ pub(crate) fn validate_previous_selection(
     crate::programs::shared::lock_transaction::ensure_project_consistent(context, observed)?;
     ensure!(
         model.declaration_fingerprint().is_some()
-            && model.graphs().is_empty()
             && model.conda().len() == 1
-            && model.mixed().len() <= 1,
+            && model.graphs().len() <= 1,
         "cannot update an incomplete or ambiguous Conda lock"
     );
     let locked = &model.conda()[0];
@@ -143,11 +142,11 @@ pub(crate) fn validate_previous_selection(
             layout.language_lease().spec().plan().conda_record() == plan.conda_record(),
             "old Conda lock source differs from the held Python"
         );
-        if !model.mixed().is_empty() {
-            let mixed = &model.mixed()[0];
+        if let Some(py_graph) = model.graphs().first() {
             ensure!(
-                mixed.language == spec.key().fingerprint()
-                    && mixed.target_fingerprint == spec.key().target(),
+                *py_graph.runtime().content_tree() == spec.key().fingerprint()
+                    && *py_graph.key() == super::lock::group_key(layout.language_lease())?
+                    && py_graph.runtime() == super::lock::runtime_pin(layout.language_lease())?,
                 "old mixed lock differs from the committed Python"
             );
             let record = crate::packages::python_environment::model::PackageGraphRecord {
@@ -161,6 +160,7 @@ pub(crate) fn validate_previous_selection(
                 model,
                 layout.language_lease(),
                 &layout,
+                Some(&record),
             )?;
         } else {
             let packages: Vec<_> = locked

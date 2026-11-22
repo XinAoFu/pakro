@@ -87,7 +87,7 @@ pub(crate) fn preflight(
         )?
         .context("existing lock has no Conda graph")?;
         ensure!(
-            model.graphs().is_empty() && model.conda().len() == 1 && model.mixed().len() <= 1,
+            model.conda().len() == 1 && model.graphs().len() <= 1,
             "existing lock does not describe one supported Conda project"
         );
         if intent == PythonLockIntent::Preserve {
@@ -345,11 +345,11 @@ pub(crate) async fn install(
         && admission.intent == PythonLockIntent::Preserve
     {
         ensure!(
-            model.graphs().is_empty() && model.conda().len() == 1 && model.mixed().len() <= 1,
+            model.conda().len() == 1 && model.graphs().len() <= 1,
             "unsupported Conda lock"
         );
         ensure!(
-            pypi_requests.is_empty() == model.mixed().is_empty(),
+            pypi_requests.is_empty() == model.graphs().is_empty(),
             "locked mixed graph differs from the project declarations"
         );
         super::lock_document::validate_declarations(observed, model)?;
@@ -363,7 +363,7 @@ pub(crate) async fn install(
         ensure!(!context.policy().locked, "locked Conda installation requires an existing lock");
         if let Some(previous) = bound.model() {
             ensure!(
-                previous.graphs().is_empty() && previous.conda().len() == 1 && previous.mixed().len() <= 1,
+                previous.conda().len() == 1 && previous.graphs().len() <= 1,
                 "existing lock contains unsupported additional graphs"
             );
         }
@@ -609,109 +609,194 @@ pub(crate) async fn install(
             ).await?
         }
     } else {
-        for name in &names {
-            if !trees.contains_key(name) {
-                let mut artifact =
-                    crate::libraries::package::conda::held_conda_artifact(context, &leases[name])?;
-                trees.insert(
-                    name.clone(),
-                    if runtime.contains(name) {
-                        conda_artifact::extract(context, &mut artifact, by_name[name])?
-                    } else {
-                        conda_artifact::extract_project(context, &mut artifact, by_name[name])?
-                    },
-                );
-            }
-        }
-        let mut fixed = Vec::new();
-        for name in &names {
-            fixed.extend(
-                crate::packages::python_resolution::source::registry_depot::conda_metadata::inspect_conda_distributions(
-                    context, &leases[name], &trees[name],
-                )?,
-            );
-        }
-        let mut warm = BTreeMap::new();
+        let mut warm_layout = None;
         if !write_lock {
-            let repository = crate::libraries::project::repository::ProjectRepository::open_readonly(context)?;
-            for candidate in repository.read_views().conda_package_graphs(language.key().fingerprint())? {
+            let repository =
+                crate::libraries::project::repository::ProjectRepository::open_readonly(context)?;
+            for candidate in repository
+                .read_views()
+                .conda_package_graphs(language.key().fingerprint())?
+            {
                 let candidate_graph = PackageGraphRecord {
                     roots: candidate.roots().to_vec(),
                     nodes: candidate.nodes().to_vec(),
                     edges: candidate.edges().to_vec(),
                 };
-                if crate::programs::shared::commit::validate_conda_lock(observed, &model, &language, &candidate_graph).is_err() {
+                if crate::programs::shared::commit::validate_conda_lock(
+                    observed,
+                    &model,
+                    &language,
+                    &candidate_graph,
+                )
+                .is_err()
+                {
                     continue;
                 }
-                if let Some(layout) = crate::libraries::package::lease::acquire_layout(context, *candidate.layout())? {
+                if let Some(layout) =
+                    crate::libraries::package::lease::acquire_layout(context, *candidate.layout())?
+                {
                     crate::programs::query::snapshot::validate_layout_graph(&candidate, &layout)?;
-                    for package in layout.packages().iter().filter(|package| package.manifest().conda.is_none()) {
-                        warm.insert(package.manifest().key(), package.clone());
-                    }
+                    super::mixed::validate_held_metadata(
+                        context,
+                        &model,
+                        &language,
+                        &layout,
+                        Some(&candidate_graph),
+                    )?;
+                    graph = candidate_graph;
+                    warm_layout = Some(layout);
                     break;
                 }
             }
         }
-        let preferred = bound.model().map(|model| model.pins().to_vec()).unwrap_or_default();
-        let wheels = super::mixed::resolve_project_wheels(
-            context, &language, &bound, &pypi_requests, fixed,
-            &warm.into_values().collect::<Vec<_>>(), admission.intent, preferred,
-        ).await?;
-        if write_lock {
-            let declarations = pypi_requests.iter()
-                .map(|request| request.requirement().map_err(|error| eyre::eyre!(error)))
-                .collect::<Result<Vec<_>>>()?;
-            let (mixed_graph, pins) = wheels.lock_graph(&language, declarations)?;
-            model = model.with_mixed(mixed_graph, &pins, &[], limits)?;
-        }
-        let mut mapping = Vec::with_capacity(wheels.graph.nodes.len());
-        for node in &wheels.graph.nodes {
-            let index = if let Some(index) = graph.nodes.iter().position(|existing| existing.instance == node.instance) {
-                ensure!(graph.nodes[index] == *node, "mixed Conda package differs from the held graph");
-                index
-            } else {
-                ensure!(node.pin.conda.is_none(), "mixed Conda package is absent from the held graph");
-                let index = graph.nodes.len();
-                graph.nodes.push(node.clone());
-                index
-            };
-            mapping.push(index);
-        }
-        for edge in &wheels.graph.edges {
-            let from = mapping[edge.from];
-            let to = mapping[edge.to];
-            if graph.nodes[from].pin.conda.is_some() {
-                let package = packages.iter().find(|package| package.manifest().key() == graph.nodes[from].instance)
-                    .context("mixed Conda dependency owner is missing")?;
-                ensure!(
-                    package.manifest().facts.dependencies.contains(&graph.nodes[to].instance),
-                    "Conda Python metadata introduces an unsupported dependency outside its fixed Conda package graph"
-                );
-            }
-            if !graph.edges.iter().any(|existing| existing.from == from && existing.to == to && existing.declaration == edge.declaration) {
-                graph.edges.push(PackageGraphEdge { from, to, declaration: edge.declaration.clone() });
-            }
-        }
-        graph.roots.extend(wheels.graph.roots.iter().map(|root| mapping[*root]));
-        graph.roots.sort_unstable();
-        graph.roots.dedup();
-        packages.extend(wheels.wheels.iter().cloned());
-        let fingerprint = graph.fingerprint()?;
-        let layout = if let Some(layout) =
-            crate::libraries::package::conda::acquire_conda_layout(context, &language, fingerprint)?
-        {
+        if let Some(layout) = warm_layout {
             layout
         } else {
-        let projected = projected_names
-            .iter()
-            .map(|name| (&leases[name], &trees[name]))
-            .collect::<Vec<_>>();
-        crate::libraries::package::conda::prepare_conda_layout(
-            context, &language, fingerprint, &packages, &projected,
-        ).await?
-        };
-        mixed = Some(wheels);
-        layout
+            for name in &names {
+                if !trees.contains_key(name) {
+                    let mut artifact =
+                        crate::libraries::package::conda::held_conda_artifact(context, &leases[name])?;
+                    trees.insert(
+                        name.clone(),
+                        if runtime.contains(name) {
+                            conda_artifact::extract(context, &mut artifact, by_name[name])?
+                        } else {
+                            conda_artifact::extract_project(context, &mut artifact, by_name[name])?
+                        },
+                    );
+                }
+            }
+            let mut fixed = Vec::new();
+            for name in &names {
+                fixed.extend(
+                    crate::packages::python_resolution::source::registry_depot::conda_metadata::inspect_conda_distributions(
+                        context, &leases[name], &trees[name],
+                    )?,
+                );
+            }
+            let preferred = bound
+                .model()
+                .map(|old| {
+                    let runtime_pins: BTreeSet<_> = old
+                        .graphs()
+                        .iter()
+                        .flat_map(|g| g.nodes().iter().map(|node| node.source_pin()))
+                        .collect();
+                    old.pins()
+                        .iter()
+                        .filter(|pin| runtime_pins.contains(&pin.id()))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let wheels = super::mixed::resolve_project_wheels(
+                context,
+                &language,
+                &bound,
+                &pypi_requests,
+                fixed,
+                admission.intent,
+                preferred,
+            )
+            .await?;
+            if write_lock {
+                let declarations = pypi_requests
+                    .iter()
+                    .map(|request| request.requirement().map_err(|error| eyre::eyre!(error)))
+                    .collect::<Result<Vec<_>>>()?;
+                model = wheels.build_lock_model(
+                    &bound,
+                    &language,
+                    locked.clone(),
+                    &declarations,
+                    limits,
+                )?;
+            }
+            let mut mapping = Vec::with_capacity(wheels.graph.nodes.len());
+            for node in &wheels.graph.nodes {
+                let index = if let Some(index) = graph
+                    .nodes
+                    .iter()
+                    .position(|existing| existing.instance == node.instance)
+                {
+                    ensure!(
+                        graph.nodes[index] == *node,
+                        "mixed Conda package differs from the held graph"
+                    );
+                    index
+                } else {
+                    ensure!(
+                        node.pin.conda.is_none(),
+                        "mixed Conda package is absent from the held graph"
+                    );
+                    let index = graph.nodes.len();
+                    graph.nodes.push(node.clone());
+                    index
+                };
+                mapping.push(index);
+            }
+            for edge in &wheels.graph.edges {
+                let from = mapping[edge.from];
+                let to = mapping[edge.to];
+                if graph.nodes[from].pin.conda.is_some() {
+                    let package = packages
+                        .iter()
+                        .find(|package| package.manifest().key() == graph.nodes[from].instance)
+                        .context("mixed Conda dependency owner is missing")?;
+                    ensure!(
+                        package
+                            .manifest()
+                            .facts
+                            .dependencies
+                            .contains(&graph.nodes[to].instance),
+                        "Conda Python metadata introduces an unsupported dependency outside its fixed Conda package graph"
+                    );
+                    continue;
+                }
+                if !graph.edges.iter().any(|existing| {
+                    existing.from == from
+                        && existing.to == to
+                        && existing.declaration == edge.declaration
+                }) {
+                    graph.edges.push(PackageGraphEdge {
+                        from,
+                        to,
+                        declaration: edge.declaration.clone(),
+                    });
+                }
+            }
+            graph
+                .roots
+                .extend(wheels.graph.roots.iter().map(|root| mapping[*root]));
+            graph.roots.sort_unstable();
+            graph.roots.dedup();
+            packages.extend(wheels.wheels.iter().cloned());
+            let fingerprint = graph.fingerprint()?;
+            let layout = if let Some(layout) =
+                crate::libraries::package::conda::acquire_conda_layout(
+                    context,
+                    &language,
+                    fingerprint,
+                )?
+            {
+                layout
+            } else {
+                let projected = projected_names
+                    .iter()
+                    .map(|name| (&leases[name], &trees[name]))
+                    .collect::<Vec<_>>();
+                crate::libraries::package::conda::prepare_conda_layout(
+                    context,
+                    &language,
+                    fingerprint,
+                    &packages,
+                    &projected,
+                )
+                .await?
+            };
+            mixed = Some(wheels);
+            layout
+        }
     };
     let bytes = if write_lock {
         Some(

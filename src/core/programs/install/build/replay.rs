@@ -22,6 +22,38 @@ where
     'config: 'call,
 {
     Box::pin(async move {
+        replay_mixed_registry(
+            context,
+            language,
+            root,
+            declarations,
+            registry,
+            Vec::new(),
+            budget,
+            depth,
+        )
+        .await?
+        .into_prepared()
+        .map_err(|_| eyre::eyre!("unexpected Conda distributions in pure registry replay"))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn replay_mixed_registry<'root, 'config, 'call>(
+    context: &'call OperationContext,
+    language: &'call LanguageLease,
+    root: &'root BoundPythonLock,
+    declarations: Vec<String>,
+    registry: RegistryDepotContext<'config>,
+    conda: Vec<CondaDistribution<'root>>,
+    budget: &'call mut BuildBudget,
+    depth: usize,
+) -> BoxFuture<'call, Result<MixedRegistryPreparedPlan<'root>>>
+where
+    'root: 'call,
+    'config: 'call,
+{
+    Box::pin(async move {
         context.checkpoint()?;
         language.check_binding()?;
         let endpoints = registry
@@ -65,7 +97,7 @@ where
             )?;
         }
         let raw = declarations.iter().map(String::as_str).collect::<Vec<_>>();
-        let mut state = LockedRegistryReplay::new(
+        let mut state = LockedRegistryReplay::new_with_conda(
             root,
             &key,
             &raw,
@@ -80,6 +112,7 @@ where
                 scratch_root: registry.scratch_root,
                 deadline: context.policy().deadline.min(registry.deadline),
             },
+            conda,
         )?
         .prepare()
         .boxed()
@@ -88,7 +121,7 @@ where
             context.checkpoint()?;
             match state {
                 LockedGraphPreparation::Ready(prepared) => {
-                    let prepared = prepared.into_registry_plan()?;
+                    let prepared = prepared.into_mixed_registry_plan()?;
                     charge_text(budget, prepared.usage().retained_utf8)?;
                     budget.metadata = budget
                         .metadata

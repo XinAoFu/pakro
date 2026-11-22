@@ -15,7 +15,6 @@ use built::{BuiltRegistryWheel, PublishedRegistryWheel, RetainedBuiltRegistryWhe
 use super::*;
 pub(crate) mod closed;
 pub(crate) mod conda_metadata;
-pub(crate) mod mixed_replay;
 mod held_wheel;
 use futures_util::{FutureExt, future::BoxFuture};
 use std::collections::BTreeMap;
@@ -1708,6 +1707,61 @@ impl<'root> RegistryPreparedPlan<'root> {
                 policy_utf8: 0,
             },
         })
+    }
+}
+impl<'root> MixedRegistryPreparedPlan<'root> {
+    pub(crate) fn usage(&self) -> RegistryDepotUsage {
+        self.prepared.usage
+    }
+    pub(crate) fn into_prepared(self) -> Result<RegistryPreparedPlan<'root>, Self> {
+        if self.conda.is_empty() {
+            Ok(self.prepared)
+        } else {
+            Err(self)
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::packages::python_resolution::source) fn from_replayed(
+        root: &'root BoundPythonLock,
+        roots: Vec<PythonRequirementSyntax>,
+        root_scopes: Option<Vec<RegistryRootScope>>,
+        target: super::locked_graph::FrozenRegistryTarget,
+        owners: BTreeMap<CandidateKey, RegistryMetadataOwner<'root>>,
+        conda: BTreeMap<CandidateKey, conda_metadata::CondaDistribution<'root>>,
+        derived: crate::packages::python_resolution::graph_check::DerivedGraphData,
+        deadline: Instant,
+        retained_utf8: usize,
+    ) -> Result<Self, super::locked_graph::LockedGraphError> {
+        use super::locked_graph::LockedGraphError;
+        use pakro_resolver::python_native::SelectedCandidate;
+        for owner in conda.values() {
+            owner.recheck().map_err(|_| LockedGraphError::Revoked)?;
+        }
+        let conda_extras: BTreeMap<_, _> = conda
+            .keys()
+            .map(|key| (*key, derived.extras.get(key).cloned().unwrap_or_default()))
+            .collect();
+        let mut prepared = RegistryPreparedPlan::from_replayed(
+            root,
+            roots,
+            root_scopes,
+            target,
+            owners,
+            derived,
+            deadline,
+            retained_utf8,
+        )?;
+        for (key, owner) in &conda {
+            prepared.plan.selected.push(SelectedCandidate {
+                name: owner.facts().name().as_str().to_owned(),
+                key: *key,
+                version: owner.facts().version().to_owned(),
+                requested_extras: conda_extras.get(key).cloned().unwrap_or_default(),
+            });
+        }
+        prepared.plan.selected.sort_by(|a, b| a.name.cmp(&b.name));
+        prepared.usage.metadata += conda.len();
+        Ok(Self { prepared, conda })
     }
 }
 impl<'root> RegistryPreparedPlan<'root> {

@@ -209,11 +209,39 @@ pub(crate) fn derive_graph_scoped(
     marker_limits: PythonMarkerLimits,
     limits: GraphCheckLimits,
 ) -> Result<DerivedGraphData, GraphCheckError> {
-    let mut work = Work::new(limits, roots.len(), nodes.len())?;
+    derive_graph_scoped_with_external(
+        roots,
+        nodes,
+        &[],
+        environment,
+        scopes,
+        semantics,
+        marker_limits,
+        limits,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn derive_graph_scoped_with_external(
+    roots: &[PythonRequirementSyntax],
+    nodes: &[GraphCandidateObservation<'_>],
+    external: &[GraphCandidateObservation<'_>],
+    environment: PythonMarkerEnvironment<'_>,
+    scopes: RootMarkerScopes<'_>,
+    semantics: MarkerSemantics,
+    marker_limits: PythonMarkerLimits,
+    limits: GraphCheckLimits,
+) -> Result<DerivedGraphData, GraphCheckError> {
+    let total = nodes
+        .len()
+        .checked_add(external.len())
+        .ok_or(GraphCheckError::Limit)?;
+    let mut work = Work::new(limits, roots.len(), total)?;
     scopes.preflight(roots.len(), &mut work)?;
     derive_with_work(
         roots,
         nodes,
+        external,
         environment,
         scopes,
         semantics,
@@ -318,6 +346,7 @@ fn check_with_work(
     let derived = derive_with_work(
         roots,
         &observations,
+        &[],
         environment,
         scopes,
         semantics,
@@ -342,9 +371,11 @@ fn check_with_work(
     Ok(derived.graph)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn derive_with_work(
     roots: &[PythonRequirementSyntax],
-    nodes: &[GraphCandidateObservation<'_>],
+    required_nodes: &[GraphCandidateObservation<'_>],
+    external_nodes: &[GraphCandidateObservation<'_>],
     environment: PythonMarkerEnvironment<'_>,
     scopes: RootMarkerScopes<'_>,
     semantics: MarkerSemantics,
@@ -358,6 +389,13 @@ fn derive_with_work(
             MetadataInputError::Limit => GraphCheckError::Limit,
             _ => GraphCheckError::InvalidInput,
         })?;
+    let required_count = required_nodes.len();
+    let mut nodes = Vec::new();
+    nodes
+        .try_reserve_exact(required_count.saturating_add(external_nodes.len()))
+        .map_err(|_| GraphCheckError::Limit)?;
+    nodes.extend(required_nodes.iter());
+    nodes.extend(external_nodes.iter());
     let mut by_name = BTreeMap::new();
     let mut keys = BTreeSet::new();
     for (index, node) in nodes.iter().enumerate() {
@@ -371,12 +409,14 @@ fn derive_with_work(
         {
             return Err(GraphCheckError::InvalidInput);
         }
-        if let Some(spec) = node.facts.requires_python() {
-            work.text(spec)?;
-            if !python_requires_matches_for_context(spec, &context)
-                .map_err(|_| GraphCheckError::InvalidInput)?
-            {
-                return Err(GraphCheckError::RequiresPython);
+        if index < required_count {
+            if let Some(spec) = node.facts.requires_python() {
+                work.text(spec)?;
+                if !python_requires_matches_for_context(spec, &context)
+                    .map_err(|_| GraphCheckError::InvalidInput)?
+                {
+                    return Err(GraphCheckError::RequiresPython);
+                }
             }
         }
         for declaration in node.facts.requirements() {
@@ -483,7 +523,20 @@ fn derive_with_work(
     let mut derived_extras = BTreeMap::new();
     for (index, node) in nodes.iter().enumerate() {
         if !reached[index] {
-            return Err(GraphCheckError::NonMinimal);
+            if index < required_count {
+                return Err(GraphCheckError::NonMinimal);
+            }
+            continue;
+        }
+        if index >= required_count {
+            if let Some(spec) = node.facts.requires_python() {
+                work.text(spec)?;
+                if !python_requires_matches_for_context(spec, &context)
+                    .map_err(|_| GraphCheckError::InvalidInput)?
+                {
+                    return Err(GraphCheckError::RequiresPython);
+                }
+            }
         }
         let current = extras[index].iter().copied().collect::<Vec<_>>();
         // Retain diagnostics for the final real context, not intermediate

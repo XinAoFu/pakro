@@ -72,6 +72,19 @@ fn label(index: usize, pin: PinId) -> Result<CandidateKey, LockedGraphError> {
     sha2::Digest::update(&mut hash, pin.as_bytes());
     Ok(CandidateKey(sha2::Digest::finalize(hash).into()))
 }
+fn conda_key(owner: &CondaDistribution<'_>) -> CandidateKey {
+    let mut hash = sha2::Sha256::default();
+    for field in [
+        b"pakro.conda-python-distribution/v1".as_slice(),
+        &owner.package().manifest().key(),
+        owner.facts().name().as_str().as_bytes(),
+        owner.facts().version().as_bytes(),
+    ] {
+        sha2::Digest::update(&mut hash, (field.len() as u64).to_be_bytes());
+        sha2::Digest::update(&mut hash, field);
+    }
+    CandidateKey(sha2::Digest::finalize(hash).into())
+}
 pub(super) fn new<'lock, 'config>(
     root: &'lock BoundPythonLock,
     key: &GroupKey,
@@ -79,7 +92,17 @@ pub(super) fn new<'lock, 'config>(
     target: &FrozenRegistryTarget,
     context: LockedGraphContext<'config>,
 ) -> Result<LockedRegistryReplay<'lock, 'config>, LockedGraphError> {
-    new_inner(root, key, raw_roots, None, target, context)
+    new_inner(root, key, raw_roots, None, target, context, Vec::new())
+}
+pub(super) fn new_with_conda<'lock, 'config>(
+    root: &'lock BoundPythonLock,
+    key: &GroupKey,
+    raw_roots: &[&str],
+    target: &FrozenRegistryTarget,
+    context: LockedGraphContext<'config>,
+    conda: Vec<CondaDistribution<'lock>>,
+) -> Result<LockedRegistryReplay<'lock, 'config>, LockedGraphError> {
+    new_inner(root, key, raw_roots, None, target, context, conda)
 }
 pub(super) fn new_scoped<'lock, 'config>(
     root: &'lock BoundPythonLock,
@@ -89,7 +112,15 @@ pub(super) fn new_scoped<'lock, 'config>(
     target: &FrozenRegistryTarget,
     context: LockedGraphContext<'config>,
 ) -> Result<LockedRegistryReplay<'lock, 'config>, LockedGraphError> {
-    new_inner(root, key, raw_roots, Some(root_scopes), target, context)
+    new_inner(
+        root,
+        key,
+        raw_roots,
+        Some(root_scopes),
+        target,
+        context,
+        Vec::new(),
+    )
 }
 fn new_inner<'lock, 'config>(
     root: &'lock BoundPythonLock,
@@ -98,6 +129,7 @@ fn new_inner<'lock, 'config>(
     root_scopes: Option<&[OwnedRootMarkerScope]>,
     target: &FrozenRegistryTarget,
     context: LockedGraphContext<'config>,
+    conda_inputs: Vec<CondaDistribution<'lock>>,
 ) -> Result<LockedRegistryReplay<'lock, 'config>, LockedGraphError> {
     let limits = context.limits;
     validate(limits)?;
@@ -314,6 +346,28 @@ fn new_inner<'lock, 'config>(
         .iter()
         .map(|node| (node.name(), node))
         .collect::<BTreeMap<_, _>>();
+    let mut conda = BTreeMap::new();
+    let mut conda_versions = BTreeMap::new();
+    for owner in conda_inputs {
+        clock(context.deadline)?;
+        owner.recheck().map_err(|_| LockedGraphError::Revoked)?;
+        let name = owner.facts().name().as_str().to_owned();
+        let version = owner.facts().version().to_owned();
+        if by_name.contains_key(name.as_str()) {
+            return Err(LockedGraphError::GraphMismatch);
+        }
+        charge(&mut bytes, name.len(), limits.max_retained_utf8_bytes)?;
+        charge(&mut bytes, version.len(), limits.max_retained_utf8_bytes)?;
+        charge(
+            &mut bytes,
+            owner.metadata().raw().len(),
+            limits.max_retained_utf8_bytes,
+        )?;
+        let key = conda_key(&owner);
+        if conda_versions.insert(name, version).is_some() || conda.insert(key, owner).is_some() {
+            return Err(LockedGraphError::InvalidConfiguration);
+        }
+    }
     let mut roots = Vec::new();
     roots
         .try_reserve_exact(raw_roots.len())
@@ -354,9 +408,13 @@ fn new_inner<'lock, 'config>(
             .value(),
         };
         if enabled {
-            let node = *by_name
-                .get(parsed.name())
-                .ok_or(LockedGraphError::Graph(GraphCheckError::Unsatisfied))?;
+            let (version, registry_root) = if let Some(node) = by_name.get(parsed.name()) {
+                (node.version(), Some(node.name()))
+            } else if let Some(version) = conda_versions.get(parsed.name()) {
+                (version.as_str(), None)
+            } else {
+                return Err(LockedGraphError::Graph(GraphCheckError::Unsatisfied));
+            };
             if let Some(raw) = parsed.raw_version_specifiers() {
                 let constraint = RawVersionConstraint::parse(
                     raw,
@@ -372,13 +430,15 @@ fn new_inner<'lock, 'config>(
                     _ => LockedGraphError::InvalidRoot,
                 })?;
                 if !constraint
-                    .matches(node.version())
+                    .matches(version)
                     .map_err(|_| LockedGraphError::Limit)?
                 {
                     return Err(LockedGraphError::Graph(GraphCheckError::Unsatisfied));
                 }
             }
-            active.push((index, node.name()));
+            if let Some(name) = registry_root {
+                active.push((index, name));
+            }
         }
         roots.push(parsed);
     }
@@ -423,6 +483,7 @@ fn new_inner<'lock, 'config>(
         target: target.clone(),
         context,
         owners: BTreeMap::new(),
+        conda,
         bindings,
         nodes,
         retained_utf8: bytes,

@@ -339,13 +339,7 @@ impl<'root> ClosedMixedRegistryGraph<'root> {
                 RegistryMetadataOwner::Fresh(value) => Some(value.wheel().file_facts().locator().url().as_str()),
                 RegistryMetadataOwner::Locked(value) => value.file_facts().map(|file| file.locator().url().as_str()),
                 _ => None,
-            }.or_else(|| root.model().and_then(|model| model.locator(owner.pin().id()).or_else(|| model.mixed().iter().flat_map(|graph| &graph.nodes).find_map(|node| {
-                match &node.source {
-                    crate::packages::python_resolution::lock_model::MixedLockSource::Registry { pin, url }
-                        if pin == &hex::encode(owner.pin().id().as_bytes()) => url.as_deref(),
-                    _ => None,
-                }
-            }))));
+            }.or_else(|| root.model().and_then(|model| model.locator(owner.pin().id())));
             if let Some(url) = url {
                 if !crate::packages::python_resolution::lock_model::valid_registry_url(url, owner.pin().file().filename()) {
                     return Err(ResolvedBuildError::SourceReceipt);

@@ -339,7 +339,7 @@ fn select_target_inner(
         if let Some(model) = &model {
             crate::programs::install::lock_document::validate_declarations(query.observed, model)
                 .map_err(|error| QueryError::Unreadable(format!("{error:#}")))?;
-            if !model.graphs().is_empty() || model.conda().len() != 1 {
+            if model.conda().len() != 1 || model.graphs().len() > 1 {
                 return Err(QueryError::Unreadable("unsupported mixed or ambiguous Conda lock".into()));
             }
             crate::programs::install::conda::validate_host(&model.conda()[0], &host)

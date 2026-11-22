@@ -3,7 +3,7 @@ use super::super::replay::metadata::{LockedMetadataState, route_locked_metadata}
 use super::super::replay::{LockedReplayContext, acquire_locked_registry_file, acquire_locked_url};
 use super::*;
 use crate::packages::python_resolution::graph_check::{
-    GraphCandidateObservation, derive_graph_scoped,
+    GraphCandidateObservation, derive_graph_scoped_with_external,
 };
 use crate::packages::python_resolution::lock_session::ExistingFileSlot;
 
@@ -85,6 +85,10 @@ fn current(replay: &LockedRegistryReplay<'_, '_>) -> Result<(), LockedGraphError
         owner
             .recheck_for(replay.root)
             .map_err(|_| LockedGraphError::Revoked)?;
+    }
+    for owner in replay.conda.values() {
+        clock(deadline)?;
+        owner.recheck().map_err(|_| LockedGraphError::Revoked)?;
     }
     for source in replay.builds.values() {
         clock(deadline)?;
@@ -248,6 +252,18 @@ async fn work<'lock, 'config>(
             facts: owner.facts(),
         });
     }
+    let mut external = Vec::new();
+    external
+        .try_reserve_exact(replay.conda.len())
+        .map_err(|_| LockedGraphError::Limit)?;
+    for (&key, owner) in &replay.conda {
+        external.push(GraphCandidateObservation {
+            key,
+            name: owner.facts().name().as_str(),
+            version: owner.facts().version(),
+            facts: owner.facts(),
+        });
+    }
     let mut graph_limits = limits.graph;
     graph_limits.max_evaluation_nodes = graph_limits
         .max_evaluation_nodes
@@ -255,9 +271,10 @@ async fn work<'lock, 'config>(
         .filter(|remaining| *remaining > 0)
         .ok_or(LockedGraphError::Limit)?;
     let derived = with_root_scopes(replay.root_scopes.as_deref(), &replay.target, |scopes| {
-        derive_graph_scoped(
+        derive_graph_scoped_with_external(
             &replay.roots,
             &observations,
+            &external,
             replay.target.environment(),
             scopes,
             replay.target.semantics(),
@@ -266,6 +283,7 @@ async fn work<'lock, 'config>(
         )
     });
     drop(observations);
+    drop(external);
     let derived = match derived {
         Ok(value) => value,
         Err(GraphCheckError::SourceReference(location)) => {
@@ -287,10 +305,12 @@ async fn work<'lock, 'config>(
         target,
         context,
         owners,
+        mut conda,
         bindings,
         retained_utf8,
         ..
     } = replay;
+    conda.retain(|key, _| derived.extras.contains_key(key));
     Ok(LockedGraphPreparation::Ready(LockedPreparedPlan {
         root,
         graph,
@@ -298,6 +318,7 @@ async fn work<'lock, 'config>(
         root_scopes: replay_root_scopes,
         target,
         owners,
+        conda,
         bindings,
         derived,
         deadline: context.deadline,
@@ -315,16 +336,25 @@ fn compare(
             .map(|owner| owner.facts().name().as_str())
             .ok_or(LockedGraphError::GraphMismatch)
     };
-    if derived.graph.roots.len() != replay.graph.roots().len() {
+    let registry_roots = derived
+        .graph
+        .roots
+        .iter()
+        .filter(|root| replay.owners.contains_key(&root.to))
+        .collect::<Vec<_>>();
+    if registry_roots.len() != replay.graph.roots().len() {
         return Err(LockedGraphError::GraphMismatch);
     }
-    for (actual, old) in derived.graph.roots.iter().zip(replay.graph.roots()) {
+    for (actual, old) in registry_roots.into_iter().zip(replay.graph.roots()) {
         if actual.declaration != old.declaration_index() || name(&actual.to)? != old.node() {
             return Err(LockedGraphError::GraphMismatch);
         }
     }
     let mut actual_edges = BTreeMap::new();
     for edge in &derived.graph.edges {
+        if !replay.owners.contains_key(&edge.from) || !replay.owners.contains_key(&edge.to) {
+            continue;
+        }
         let declaration = replay
             .owners
             .get(&edge.from)

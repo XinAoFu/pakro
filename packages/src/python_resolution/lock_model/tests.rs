@@ -915,7 +915,24 @@ fn conda_projection_preserves_multiple_groups_and_original_records() {
 }
 
 #[test]
-fn mixed_projection_keeps_real_conda_and_registry_sources_with_cross_edges() {
+fn portable_locator_rejects_credentials_queries_and_wrong_filename() {
+    let filename = "demo_pkg-1.0-py3-none-any.whl";
+    assert!(valid_registry_url(
+        "https://files.example/files/demo_pkg-1.0-py3-none-any.whl",
+        filename
+    ));
+    for url in [
+        "https://user:secret@files.example/files/demo_pkg-1.0-py3-none-any.whl",
+        "https://files.example/files/demo_pkg-1.0-py3-none-any.whl?token=secret",
+        "https://files.example/files/demo_pkg-1.0-py3-none-any.whl#sha256=123",
+        "https://files.example/files/other.whl",
+    ] {
+        assert!(!valid_registry_url(url, filename));
+    }
+}
+
+#[test]
+fn split_conda_and_registry_graphs_round_trip_in_schema7() {
     use rattler_conda_types::package::{ArchiveIdentifier, CondaArchiveType, DistArchiveIdentifier, DistArchiveType};
     use rattler_conda_types::{PackageName, PackageRecord, RepoDataRecord, Version};
     use std::str::FromStr;
@@ -934,7 +951,6 @@ fn mixed_projection_keeps_real_conda_and_registry_sources_with_cross_edges() {
         url: "https://conda.anaconda.org/conda-forge/osx-arm64/numpy-2.3.3-py313_0.conda".parse().unwrap(),
         channel: Some("https://conda.anaconda.org/conda-forge/".into()),
     };
-    let source_pin = crate::libraries::package::conda::record_source(&conda_record).unwrap();
     let mut python = PackageRecord::new(PackageName::from_str("python").unwrap(),
         Version::from_str("3.13.13").unwrap(), "cp313_0".into());
     python.subdir = "osx-arm64".into();
@@ -957,49 +973,33 @@ fn mixed_projection_keeps_real_conda_and_registry_sources_with_cross_edges() {
         target_fingerprint: language.target(), channels: vec!["conda-forge".into()],
         roots: vec!["python ==3.13.13".into(), "numpy ==2.3.3".into()], virtual_packages: vec![], records: vec![python, conda_record],
     };
-    let graph = MixedLockGraph {
-        config_scope: String::new(), group: "default".into(), target_fingerprint: language.target(),
-        language: language.fingerprint(), marker_semantics: "current2026".into(),
-        root_declarations: vec!["demo-pkg==1.0.0".into()],
-        roots: vec![MixedLockRoot { declaration_index: 0, node: "demo-pkg".into() }],
-        nodes: vec![
-            MixedLockNode { name: "demo-pkg".into(), version: "1.0.0".into(),
-                source: MixedLockSource::Registry { pin: WHEEL_ID.into(), url: None } },
-            MixedLockNode { name: "numpy".into(), version: "2.3.3".into(),
-                source: MixedLockSource::Conda { source_pin: source_pin.clone(),
-                    metadata_path: "site-packages/numpy-2.3.3.dist-info/METADATA".into(), metadata_sha256: [8; 32] } },
-        ],
-        edges: vec![MixedLockEdge { from: "demo-pkg".into(), to: "numpy".into(), declaration: "numpy>=1.15".into() }],
-    };
     let wheel = Fixture::new().pins[0].clone();
-    let model = PythonLockModel::from_parts(&[], &[], limits).unwrap()
-        .with_conda(conda, limits).unwrap().with_mixed(graph.clone(), &[wheel], &[], limits).unwrap();
+    let key = GroupKey::new("", "shared-runtime", [9u8; 32], limits).unwrap();
+    let runtime = RuntimePin::new(language.fingerprint(), 1, [9u8; 32]).unwrap();
+    let roots = [RootInput { declaration_index: 0, node: "demo-pkg" }];
+    let nodes = [NodeInput { name: "demo-pkg", version: "1.0.0", source_pin: wheel.id() }];
+    let group = LockGraphInput {
+        key: &key,
+        semantics: LockMarkerSemantics::Current2026,
+        runtime,
+        root_declarations: &["demo-pkg==1.0.0"],
+        roots: &roots,
+        nodes: &nodes,
+        edges: &[],
+    };
+    let locators = BTreeMap::from([(
+        hex::encode(wheel.id().as_bytes()),
+        format!("https://files.example/packages/{}", wheel.file().filename()),
+    )]);
+    let model = PythonLockModel::from_parts(&[wheel], &[group], limits).unwrap()
+        .with_conda(conda, limits).unwrap()
+        .with_locators(locators, limits).unwrap();
     let encoded = model.encode_projection(limits).unwrap();
-    assert!(encoded.contains("schema = 6"));
-    assert_eq!(PythonLockModel::decode_projection(&encoded, limits).unwrap(), model);
-
-    // One real archive may own more than one Python distribution; the lock
-    // retains both paths without inventing another Conda package or wheel.
-    let mut multi = model.clone();
-    multi.mixed[0].nodes.push(MixedLockNode { name: "numpy-extra".into(), version: "1.0".into(),
-        source: MixedLockSource::Conda { source_pin: source_pin.clone(),
-            metadata_path: "site-packages/numpy_extra-1.0.dist-info/METADATA".into(), metadata_sha256: [9; 32] } });
-    multi.mixed[0].edges.push(MixedLockEdge { from: "numpy".into(), to: "numpy-extra".into(), declaration: "numpy-extra>=1".into() });
-    let encoded = multi.encode_projection(limits).unwrap();
+    assert!(encoded.contains("schema = 7"));
     let restored = PythonLockModel::decode_projection(&encoded, limits).unwrap();
-    assert_eq!(restored.conda()[0].records.len(), 2);
-    assert_eq!(restored.mixed()[0].nodes.len(), 3);
-
-    let mut invalid = model.clone();
-    invalid.mixed[0].edges.clear();
-    let encoded = invalid.encode_projection(limits).unwrap();
-    assert!(PythonLockModel::decode_projection(&encoded, limits).is_err(), "missing cross-source edge must be rejected");
-    let mut invalid = model.clone();
-    if let MixedLockSource::Conda { source_pin, .. } = &mut invalid.mixed[0].nodes[1].source {
-        *source_pin = "00".repeat(32);
-    } else { panic!("expected Conda distribution"); }
-    let encoded = invalid.encode_projection(limits).unwrap();
-    assert!(PythonLockModel::decode_projection(&encoded, limits).is_err(), "unknown Conda owner must be rejected");
+    assert_eq!(restored, model);
+    assert_eq!(restored.conda().len(), 1);
+    assert_eq!(restored.graphs().len(), 1);
 }
 
 #[test]

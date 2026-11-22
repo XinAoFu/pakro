@@ -79,8 +79,6 @@ pub(super) fn projection(
     output.raw(
         if model.locators.is_some() {
             "[python]\nschema = 7\n"
-        } else if !model.mixed.is_empty() {
-            "[python]\nschema = 6\n"
         } else if !model.conda.is_empty() {
             "[python]\nschema = 5\n"
         } else if model.builds.iter().any(|(_, build)| build.native.is_some()) {
@@ -98,10 +96,6 @@ pub(super) fn projection(
     if !model.conda.is_empty() {
         let json = serde_json::to_string(&model.conda).map_err(|_| LockModelError::InvalidToml)?;
         output.field("conda", &json)?;
-    }
-    if !model.mixed.is_empty() {
-        let json = serde_json::to_string(&model.mixed).map_err(|_| LockModelError::InvalidToml)?;
-        output.field("mixed", &json)?;
     }
     if let Some(fingerprint) = &model.declaration_fingerprint {
         output.bytes("declaration_fingerprint", fingerprint)?;

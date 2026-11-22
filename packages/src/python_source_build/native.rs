@@ -275,6 +275,24 @@ impl NativeSourceContext {
             }
         }
         tools.record.configuration.insert("native-python-prefix-map".into(), "language-root-v1".into());
+        // Conda Python's sysconfig embeds `-Wl,-rpath,<prefix>/lib` into LDSHARED/LDCXXSHARED,
+        // baking the installation directory into compiled extension modules. Override them with
+        // clean portable shared-module link commands so Conda native builds are reproducible.
+        if language.spec().plan().conda_record().is_some() {
+            let shared_flags = if cfg!(target_os = "macos") {
+                "-bundle -undefined dynamic_lookup"
+            } else {
+                "-shared"
+            };
+            if let Some(cc) = tools.environment.get("CC").cloned() {
+                tools.environment.insert("LDSHARED".into(), format!("{cc} {shared_flags}"));
+                tools.record.configuration.insert("env.LDSHARED".into(), format!("@program:cc {shared_flags}"));
+            }
+            if let Some(cxx) = tools.environment.get("CXX").cloned() {
+                tools.environment.insert("LDCXXSHARED".into(), format!("{cxx} {shared_flags}"));
+                tools.record.configuration.insert("env.LDCXXSHARED".into(), format!("@program:cxx {shared_flags}"));
+            }
+        }
         if let Some(cargo) = &cargo {
             tools.record.configuration.insert("cargo-lock-sha256".into(), hex::encode(cargo.lock_digest));
             tools.record.configuration.insert("cargo-inputs-sha256".into(), hex::encode(cargo.inputs_digest));

@@ -13,9 +13,10 @@ use crate::packages::python_resolution::lock_session::BoundPythonLock;
 use crate::packages::python_resolution::source::registry_depot::closed::{
     ClosedRegistryGraph, close_registry_plan,
 };
+use crate::packages::python_resolution::source::registry_depot::conda_metadata::CondaDistribution;
 use crate::packages::python_resolution::source::registry_depot::{
-    RegistryDepotContext, RegistryDepotUsage, RegistryPreparation, RegistryPreparedPlan,
-    ResolveRegistryDepot,
+    MixedRegistryPreparedPlan, RegistryDepotContext, RegistryDepotUsage, RegistryPreparation,
+    RegistryPreparedPlan, ResolveRegistryDepot,
 };
 use crate::packages::python_source_build::{
     CompletedSourceBuild, SourceBuildLimits, SourceBuildSession,
@@ -25,7 +26,7 @@ use crate::programs::OperationContext;
 
 #[path = "build/replay.rs"]
 mod replay;
-pub(crate) use replay::replay_registry;
+pub(crate) use replay::{replay_mixed_registry, replay_registry};
 
 pub(crate) struct BuildBudget {
     active: BTreeSet<[u8; 32]>,
@@ -317,10 +318,45 @@ where
     'config: 'call,
 {
     Box::pin(async move {
+        prepare_mixed_registry(
+            context,
+            language,
+            root,
+            declarations,
+            registry,
+            Vec::new(),
+            budget,
+            depth,
+        )
+        .await?
+        .into_prepared()
+        .map_err(|_| eyre::eyre!("unexpected Conda distributions in pure registry resolution"))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_mixed_registry<'root, 'config, 'call>(
+    context: &'call OperationContext,
+    language: &'call LanguageLease,
+    root: &'root BoundPythonLock,
+    declarations: Vec<String>,
+    registry: RegistryDepotContext<'config>,
+    conda: Vec<CondaDistribution<'root>>,
+    budget: &'call mut BuildBudget,
+    depth: usize,
+) -> BoxFuture<'call, Result<MixedRegistryPreparedPlan<'root>>>
+where
+    'root: 'call,
+    'config: 'call,
+{
+    Box::pin(async move {
         context.checkpoint()?;
         language.check_binding()?;
         let references = declarations.iter().map(String::as_str).collect::<Vec<_>>();
-        let depot = ResolveRegistryDepot::new(root, &references, registry.clone())?;
+        let mut depot = ResolveRegistryDepot::new(root, &references, registry.clone())?;
+        if !conda.is_empty() {
+            depot = depot.with_conda(conda)?;
+        }
         let mut state = depot.prepare().await?;
         let mut accounted = RegistryDepotUsage {
             retained_bytes: 0,
@@ -337,10 +373,11 @@ where
             match state {
                 RegistryPreparation::Ready(prepared) => {
                     budget.charge(&mut accounted, prepared.usage())?;
-                    return Ok(prepared);
+                    return Ok(prepared.into_mixed());
                 }
-                RegistryPreparation::Mixed(_) => {
-                    eyre::bail!("mixed Conda dependencies are not supported in source builds yet");
+                RegistryPreparation::Mixed(prepared) => {
+                    budget.charge(&mut accounted, prepared.usage())?;
+                    return Ok(prepared);
                 }
                 RegistryPreparation::NeedsBuild(mut continuation) => {
                     budget.charge(&mut accounted, continuation.usage())?;

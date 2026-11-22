@@ -157,7 +157,7 @@ pub(crate) async fn acquire_locked_registry_file<'lock>(
     acquire_with_finish(slot, context, || {}).await
 }
 
-/// Fetch only the URL recorded in the actual mixed lock; never query Simple.
+/// Fetch only the URL recorded in the actual lock; never query Simple.
 pub(crate) async fn acquire_locked_url<'lock>(
     root: &'lock BoundPythonLock,
     slot: ExistingFileSlot<'lock>,
@@ -166,33 +166,10 @@ pub(crate) async fn acquire_locked_url<'lock>(
     within_deadline(context.deadline, async {
         slot.recheck_for(root)
             .map_err(|_| LockedReplayError::Revoked)?;
-        let id = hex::encode(slot.pin().id().as_bytes());
         let model = root.model().ok_or(LockedReplayError::MissingLocator)?;
-        let url = if model.has_locators() {
-            model
-                .locator(slot.pin().id())
-                .ok_or(LockedReplayError::MissingLocator)?
-        } else {
-            let mut locations = model
-                .mixed()
-                .iter()
-                .flat_map(|graph| &graph.nodes)
-                .filter_map(|node| match &node.source {
-                    crate::packages::python_resolution::lock_model::MixedLockSource::Registry {
-                        pin,
-                        url,
-                    } if pin == &id => Some(url.as_deref()),
-                    _ => None,
-                });
-            let url = locations
-                .next()
-                .flatten()
-                .ok_or(LockedReplayError::MissingLocator)?;
-            if locations.any(|other| other != Some(url)) {
-                return Err(LockedReplayError::FileIdentity);
-            }
-            url
-        };
+        let url = model
+            .locator(slot.pin().id())
+            .ok_or(LockedReplayError::MissingLocator)?;
         let limits = checked_limits(slot.pin(), &context)?;
         slot.recheck().map_err(|_| LockedReplayError::Revoked)?;
         let pin = slot.pin();
