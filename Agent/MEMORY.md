@@ -1,6 +1,6 @@
 # Pakro 跨 Agent 对话记忆总汇（唯一记忆文件）
 
-更新：2026-11-21 05:56:00 -05:00（America/New_York）。
+更新：2026-11-22 03:50:00 -05:00（America/New_York）。
 
 本文件是 Pakro 项目**唯一的跨 Agent 对话记忆汇总文件**，按**严格时间顺序**总结了用户在 **Codex、Claude Code CLI、Devin、Antigravity** 四个客户端中与本项目（含 2026-10-14 更名前的 `mise` 阶段）相关的全部 **30 个会话**。
 
@@ -22,14 +22,15 @@
   - **Git 提交和推送授权不跨会话延续**，每次均需用户当次明确指示。
   - **每组编译与测试上限 600 秒**：2026-11-11 明确**只累计实际命令从启动到退出的墙钟时间**，不计命令之间的排查、修改与思考间隔；超时即停，不拆组、不重试、不加时。
 - **预编译 Python 精简原则（2026-11-21 拍板）**：预编译 Python 模块只负责把 Python 下载并安装好，不做压缩包文件指纹校验（checksum / `SHA256SUMS`），也不做 GitHub 官方来源证明与 Sigstore TUF 验签；损坏的包留给解压或用户实际使用时自然报错；`pakro.lock` 中的预编译 Python 条目不写 `checksum` 和 `provenance`，冷恢复直接按锁中地址重新下载，不再验证这两项（源码构建 CPython 与 Conda Python 的原有校验保持不变）。
+- **Conda 混装取消旧混合锁兼容（2026-11-21 拍板）**：当前项目并无历史旧混装锁文件，不写旧混合联合图（`schema = 6` `mixed`）的迁移或提示代码，直接彻底删除，统一采用 `schema = 7` 分图锁（Conda 与 PyPI 各自记录）并复用现有 PyPI 源码构建与隔离流程。
 - **已整合的原 Claude Code CLI 记忆**：原 `~/.claude/projects/-Users-fuxinao----project-pakro/memory/` 下的 `explain-plainly-no-defensive-code.md`（2026-10-28）与 `pakro-scope-stops-at-p6.md`（2026-10-28，注：P8/P9 后续已于 10-28 晚至 11-10 获用户推进授权；Git 授权不跨会话仍持续有效）均已并入本文件。
 
-### 2. 当前项目状态与未决阻塞项（截至 2026-11-21）
+### 2. 当前项目状态与未决阻塞项（截至 2026-11-22）
 
-- **最新进度**：第四轮授权按 **3 → 5 → 4 → 7 → 6** 顺序推进，**第 1–4 步（任务 3、5、4、7）已全部完成并通过 macOS arm64 验证**，代码与文档均已按当次授权完成本地提交（代码提交 `2c6118bea`，未推送远端）。**下一步为第 5 步（任务 6：Conda 混装中的 PyPI 源码构建）**，尚未开始；任务 8–13、15、16 保持暂停。
+- **最新进度**：第四轮授权按 **3 → 5 → 4 → 7 → 6** 顺序的 **5 步已全部在 macOS arm64 完成并通过真实命令行全流程验证**，代码与文档均已按当次授权完成本地提交（第 1–4 步代码提交 `2c6118bea` + 文档提交 `860943811`；第 5 步代码提交 `3d101a375` + 本次文档与记忆提交；均**未推送远端**）。任务 8–13、15、16 保持暂停。
 - **当前待决事项**：
-  1. 是否开始推进**第 5 步（任务 6：Conda 混装中的 PyPI 源码构建）**，待用户明确指示。
-  2. 是否需要将本次本地提交推送至远端 GitHub 仓库（`origin/main`），待用户另行明确授权。
+  1. 是否需要将本地 `main` 分支的新增提交推送至远端 GitHub 仓库（`origin/main`），待用户明确授权。
+  2. 下一步启动哪些暂停项（任务 8 其他平台验证、任务 9 ISAT 等真实项目、任务 10 大项目性能、任务 11 查询与错误提示、任务 12 工程整理、任务 13 历史资源清理、任务 15 自动测试配置），待用户指示。
 
 ---
 
@@ -66,7 +67,7 @@
 | 27 | 2026-11-04 12:11 -05:00 | 2026-11-11 13:36 -05:00 | Codex | `gpt-6-astra (ultra)` | 用户 28 / 跨会话 105 / 助手 118 | `coding`：四轮核心实施、删除简化提速 36 倍与任务 3/5/4 落地 | `01a1a78b` |
 | 28 | 2026-11-08 01:45 -05:00 | 2026-11-09 19:30 -05:00 | Devin | `claude-opus-5-5-max` | 用户 15 / 助手 14 | 监理 check/coding 第二、三轮、拍板删除简化与建 GitHub 仓库 | `sparkling-alto` |
 | 29 | 2026-11-12 00:24 -05:00 | 2026-11-12 00:24 -05:00 | Devin | `swe-2-high` | 用户 1 / 助手 0 | 请求检查项目状态（发出后中断，无回复） | `sustaining-river` |
-| 30 | 2026-11-21 03:44 -05:00 | 2026-11-21 05:56 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 用户 7 / 助手 7 | 全仓检查、汇总跨 Agent 记忆、移除预编译 Python 校验打通第 4 步并本地提交 | `dee23633` |
+| 30 | 2026-11-21 03:44 -05:00 | 2026-11-22 03:50 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 用户 11 / 助手 11 | 全仓检查、汇总跨 Agent 记忆、打通第 4 步并完成第 5 步（Conda 混装 PyPI 源码构建）全部验证与本地提交 | `dee23633` |
 
 ---
 
@@ -293,19 +294,29 @@
 
 ---
 
-### 第七阶段：项目全面只读检查、跨 Agent 记忆汇总与第 4 步解阻（2026-11-21）
+### 第七阶段：项目全面只读检查、跨 Agent 记忆汇总与第四轮第 4–5 步收尾（2026-11-21 → 2026-11-22）
 
-#### #30 | 2026-11-21 03:44 -05:00 → 2026-11-21 05:56 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 全仓检查、汇总跨 Agent 记忆、移除预编译 Python 校验打通第 4 步并本地提交
-- **会话 ID**：`dee23633-0aac-4fcf-a21b-4f5080487544`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 7 / 助手 7
+#### #30 | 2026-11-21 03:44 -05:00 → 2026-11-22 03:50 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 全仓检查、汇总跨 Agent 记忆、打通第 4 步并完成第 5 步（Conda 混装 PyPI 源码构建）全部验证与本地提交
+- **会话 ID**：`dee23633-0aac-4fcf-a21b-4f5080487544`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 11 / 助手 11
 - **轮次与模型切换**：
-  - **03:44–03:47（`Claude Opus 5.5 (High)`）**：对整个项目执行只读检查，记录于 `docs/执行记录.md`（输出存 `target/project-check-20261121/`）：确认项目停在第 4 步等待用户二选一且 TUF 材料已于 11-17 过期；`cargo check --workspace --all-features --all-targets` 通过（81.6 秒，390 条警告，主库 325 条多为死代码）；`cargo fmt --check` 有 123 文件不合规（24 个在当前 38 个未提交文件中）；`target/` 占 53G；第 4 步留存的空目录 `/private/tmp/pkr4p9-e0y6vl9s` 已消失；另指出离线模式描述矛盾、README 文档指向过时、`runtimes/` 仍留超范围语言插件与 965 个注册文件、部分测试脚本硬编码路径/代理、CI 仅手动触发等暂停项现状。
-  - **03:53–04:25（`Gemini 4 Neon (XHigh)`）**：按用户两次指令，完整扫描并核对 Codex、Claude Code CLI、Devin 三个 App 与本项目相关的全部历史会话，最终按时间顺序总结并合并为本唯一文件 `Agent/MEMORY.md`（清理掉此前拆分出的多文件目录），并在 `AGENTS.md`、`CLAUDE.md` 与 `docs/Pakro主架构文件与Agent规则.md` 中写入全项目强制规则：今后任何 Agent 对话均须同步合并到本文件，并标明客户端/App、具体模型（含中途切换）与带时区的精确时间。
-  - **04:38–04:54（`Gemini 4 Neon (XHigh)`）**：应用户要求汇报当前进度、卡点及下一步建议，并进一步用零代码术语的大白话解释“暖恢复（热恢复）”“冷恢复”以及第 4 步卡点中“Python 安装验签模块”和“写锁文件模块”之间漏写验签记录的前因后果。
-  - **05:05–05:56（`Gemini 4 Neon (XHigh)`）**：用户拒绝原有两套方案，认为预编译 Python 的压缩包指纹校验和 GitHub/Sigstore 官方证明验签属于典型的多余防御性代码，拍板**直接删掉这两重检查模块**（下载模块只负责下载安装，损坏包由解压或实际使用时自然报错；写锁不写 `checksum`/`provenance`，冷恢复也不再验证），并授权同步 `Agent/MEMORY.md` 与执行本地 `git commit`（未授权 `git push`）。
+  - **11-21 03:44–03:47（`Claude Opus 5.5 (High)`）**：对整个项目执行只读检查，记录于 `docs/执行记录.md`（输出存 `target/project-check-20261121/`）：确认项目停在第 4 步等待用户二选一且 TUF 材料已于 11-17 过期；`cargo check --workspace --all-features --all-targets` 通过（81.6 秒，390 条警告，主库 325 条多为死代码）；`cargo fmt --check` 有 123 文件不合规（24 个在当前 38 个未提交文件中）；`target/` 占 53G；第 4 步留存的空目录 `/private/tmp/pkr4p9-e0y6vl9s` 已消失；另指出离线模式描述矛盾、README 文档指向过时、`runtimes/` 仍留超范围语言插件与 965 个注册文件、部分测试脚本硬编码路径/代理、CI 仅手动触发等暂停项现状。
+  - **11-21 03:53–04:25（`Gemini 4 Neon (XHigh)`）**：按用户两次指令，完整扫描并核对 Codex、Claude Code CLI、Devin 三个 App 与本项目相关的全部历史会话，最终按时间顺序总结并合并为本唯一文件 `Agent/MEMORY.md`（清理掉此前拆分出的多文件目录），并在 `AGENTS.md`、`CLAUDE.md` 与 `docs/Pakro主架构文件与Agent规则.md` 中写入全项目强制规则：今后任何 Agent 对话均须同步合并到本文件，并标明客户端/App、具体模型（含中途切换）与带时区的精确时间。
+  - **11-21 04:38–04:54（`Gemini 4 Neon (XHigh)`）**：应用户要求汇报当前进度、卡点及下一步建议，并进一步用零代码术语的大白话解释“暖恢复（热恢复）”“冷恢复”以及第 4 步卡点中“Python 安装验签模块”和“写锁文件模块”之间漏写验签记录的前因后果。
+  - **11-21 05:05–05:56（`Gemini 4 Neon (XHigh)`）**：用户拒绝原有两套方案，认为预编译 Python 的压缩包指纹校验和 GitHub/Sigstore 官方证明验签属于典型的多余防御性代码，拍板**直接删掉这两重检查模块**（下载模块只负责下载安装，损坏包由解压或实际使用时自然报错；写锁不写 `checksum`/`provenance`，冷恢复也不再验证），并授权同步 `Agent/MEMORY.md` 与执行本地 `git commit`（未授权 `git push`）。
     - **实际改动**：彻底删除 GitHub attestation / Sigstore TUF 验签模块及 `SHA256SUMS`/PyPy 摘要抓取逻辑；预编译 Python 下载直接流式落盘解压，语言清单升级为 `schema: 4`（`artifact: None`），回收校验同步支持 `schema: 4`；写锁与冷恢复/更新/查询对预编译 Python 仅依赖 `url`、不输出也不要求 `checksum` 和 `provenance`；源码构建 CPython（`schema: 2`）与 Conda Python（`schema: 3`）保持原样不变。
     - **实测验证**（输出存 `target/pakro-round4-20261110/step4-no-verify-20261121/`，6 条命令累计 **452.653 秒**，未超时）：首次定向单测发现并修复了回收模块未放行 `schema: 4` 及 3 处旧断言后，4 个受影响单测模块 **29 通过 / 0 失败**，回收与卸载回归单测 **27 通过 / 0 失败**，完整预编译 Python + PyPI 生命周期父例 **1 通过 / 0 失败**（`shared=true warm_zero_requests=true cold_fixed=true reclaim=true`，`pakro.lock` 确认仅含 `url` 无 `checksum`/`provenance`，全程零 `SHA256SUMS`/验签/TUF 请求，暖恢复 0 请求，冷恢复仅拉取 Python 压缩包与 wheel，临时目录已清理）。
-    - **产出与提交**：完成第 1–4 步全部源码与测试本地提交 **`2c6118bea`**（68 文件，`+2486 / -4540`，净删 2,054 行），随后单独提交文档与跨 Agent 记忆更新；未执行 `git push`。
-- **未决项**：下一步为第 5 步（任务 6：Conda 混装中的 PyPI 源码构建）及是否推送远端仓库，均待用户新指令。
+    - **产出与提交**：完成第 1–4 步全部源码与测试本地提交 **`2c6118bea`**（68 文件，`+2486 / -4540`，净删 2,054 行），随后提交文档与跨 Agent 记忆更新 **`860943811`**（6 文件）；未执行 `git push`。
+  - **11-21 07:09–07:10（`Gemini 4 Neon (XHigh)`）**：应用户询问，用大白话讲解第 5 步（任务 6：Conda 混装中的 PyPI 源码构建）的分图复用设计与 4 条边界。
+  - **11-21 07:20 → 11-22 03:50（`Gemini 4 Neon (XHigh)`）**：用户拍板**砍掉“旧混装锁提示执行 `--update-lock`”功能**（当前并无旧混装锁文件），授权立即实施完成第 5 步、同步 `Agent/MEMORY.md` 并执行本地 `git commit`（未授权 `git push`）。
+    - **实际改动**：彻底删除旧混合联合图格式与回放器（`lock_model/mixed.rs` 与 `registry_depot/mixed_replay.rs`，共删 700 行），统一改为 `schema = 7` 分图锁（`conda` + 普通 PyPI `groups`/`pins`/`builds`/`locators`）；在图校验、冷重放与安装构建中接入 Conda 固定版本约束（复用现有源码构建循环，递归解析 PEP 517 `[build-system].requires` 时严格隔离不提供 Conda 包），新增混装暖恢复零网络快速路径；并在真实命令行冷恢复测试中先后抓出并修补了 **2 处 Conda 原生 C 扩展跨目录可复现缺陷**：① Conda Python 会按目录重写可执行文件并重签，改在工具链记录中使用目录无关的 `LanguageKey` 身份指纹；② Conda Python 的 `_sysconfigdata` 默认向 `LDSHARED`/`LDCXXSHARED` 注入 `-Wl,-rpath,<本机prefix>/lib`，改为覆盖为干净可移植的共享模块链接参数，实现跨目录冷恢复逐字节复现。
+    - **实测验证**（最终通过输出均存于 `target/pakro-round4-20261110/`，每组均在 600 秒内）：
+      1. `step5-rebuild2-20261122/`（106.599s）：主程序与测试二进制编译通过。
+      2. `step5-verify-positive-20261122/`（572.961s）：真实 CLI 正向全流程 `p8_real_mixed_conda_pypi_source_build_lifecycle` **1 通过 / 0 失败**（26 个真实 Conda 包 + 真实 C 扩展源码包 `markupsafe-3.0.2` + `pakro-mixed-sdist` 首次构建、`schema = 7` 分图锁、实际运行 NumPy 与 `_speedups.so`、A/B 零网络暖恢复、冷库 `PAKRO_LOCKED=1` 零 Simple 查询逐字节重编、引用拒删及彻底回收）。
+      3. `step5-verify-negatives-and-units-20261122/`（311.803s）：真实 CLI 负向边界 `p8_real_mixed_conda_pypi_sdist_negative_boundaries` **1 通过 / 0 失败**（冲突 sdist 拒装 + Conda 不满足构建期依赖，均保留原锁与 catalog）+ 定向回归单测 **159 通过 / 0 失败**（合计 **160 通过 / 0 失败**）。
+      4. `step5-verify-wheel-regression-20261122/`（403.263s）：原混装 wheel 完整生命周期 `p8_real_mixed_numpy_financial_update_conflict_lifecycle` **1 通过 / 0 失败**（验证 Conda NumPy + PyPI `numpy-financial` wheel + SciPy 冲突保护 + 暖/冷恢复与回收在新分图锁下无回归）。
+      - 临时测试目录与进程已核对清空；与 `pip` 的具体能力差异已写入 `docs/执行记录.md`。
+    - **产出与提交**：完成第 5 步源码与测试本地提交 **`3d101a375`**（26 文件，`+2577 / -1372`），随后提交文档与跨 Agent 记忆更新；未执行 `git push`。
+- **未决项**：第四轮 5 步已全部在 macOS arm64 完成并本地提交；待用户决定是否 `git push` 至远端，以及下一步启动哪些暂停任务（任务 8–13、15、16）。
 
 ---
 

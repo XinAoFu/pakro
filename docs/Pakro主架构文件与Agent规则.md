@@ -1,6 +1,6 @@
 # Pakro 主架构文件与 Agent 规则
 
-更新：2026-11-21（America/New_York）。本文件和 [PLAN](PLAN.md) 是现行入口；用户最新指令优先。
+更新：2026-11-22（America/New_York）。本文件和 [PLAN](PLAN.md) 是现行入口；用户最新指令优先。
 
 ## 产品目标
 
@@ -60,6 +60,7 @@ Pakro 管理个人电脑中的语言、依赖包和项目关联。目标平台�
 | P7 editable | 已取消。不实现本地活源码绑定、editable安装及其生命周期，也不作为Python完成要求。 |
 | P8 Conda | Pakro 直接读取 Conda 包源、解析元数据和包格式、求解并安装受管内容。不得安装、调用或嵌入 conda/mamba 管理器；可复用底层协议、求解和解包库。 |
 | 预编译 Python 校验 | 2026-11-21 用户拍板：预编译 Python 模块只负责按 URL 下载与解压，删除压缩包文件指纹（checksum / `SHA256SUMS`）和 GitHub 官方来源证明 / Sigstore TUF 验签；`pakro.lock` 中的预编译 Python 条目仅记录 `url`，不写 `checksum` 和 `provenance`，冷恢复直接按锁中 URL 下载，不再校验这两项；损坏包由解压或实际运行自然报错。源码构建 CPython 与 Conda Python 的原有校验不变。 |
+| Conda 混装与 PyPI 源码构建 | 2026-11-21/22 按用户拍板彻底删除旧混装联合图格式（`schema = 6` 的 `mixed` 字段及回放器），不写旧混合锁迁移或提示代码；Conda + PyPI 混装统一采用 `schema = 7` 分图锁（`conda` + 普通 PyPI `[[python.groups]]`/`[[python.pins]]`/`[[python.builds]]`/`locators`）。Conda 固定版本只作为 PyPI 运行时依赖约束传入，绝不向 PEP 517 `[build-system].requires` 提供构建期依赖；在 Conda Python 下编译 C/C++ 扩展时，工具链记录路径无关的 `LanguageKey` 身份并覆盖 `LDSHARED`/`LDCXXSHARED` 去除本机 `-Wl,-rpath`，保证跨目录冷恢复逐字节可复现。 |
 | 非核心旧功能 | 本轮直接删除已排除的旧功能，不保留兼容入口；必要目录接入及现有 Python P1/P2 内核继续保留。实际完成范围见 PLAN。 |
 | 文档 | PLAN 维护项目计划、简洁状态和完成标准；同目录单一的执行记录承接实施过程与验证结果，详细原始输出保留在 target/；项目根目录单一的 `Agent/MEMORY.md` 承接跨 Agent 对话记忆总结；本文件规定架构，根 README 提供简短使用说明，AGENTS/CLAUDE 提供入口，不另建平行计划或历史快照。 |
 
