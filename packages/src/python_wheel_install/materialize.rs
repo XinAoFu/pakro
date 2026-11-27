@@ -72,9 +72,11 @@ impl MaterializedWheelFile {
     pub(crate) fn mode(&self) -> u32 {
         self.mode
     }
+    #[cfg(test)]
     pub(crate) fn operation(&self) -> WheelWriteOperation {
         self.operation
     }
+    #[cfg(test)]
     pub(crate) fn owners(&self) -> &[WheelOwner] {
         &self.owners
     }
@@ -89,6 +91,7 @@ impl MaterializedWheelDirectory {
     pub(crate) fn relative_path(&self) -> &Path {
         &self.relative
     }
+    #[cfg(test)]
     pub(crate) fn owners(&self) -> &[WheelOwner] {
         &self.owners
     }

@@ -34,15 +34,6 @@ pub(crate) fn runtime_pin(language: &LanguageLease) -> Result<RuntimePin> {
     )?)
 }
 
-pub(crate) fn validate_project_lock<'lock>(
-    root: &'lock BoundPythonLock,
-    language: &LanguageLease,
-    roots: &[(String, String)],
-) -> Result<&'lock LockedGraph> {
-    let roots = plain_roots(roots)?;
-    validate_project_lock_roots(root, language, &roots)
-}
-
 pub(crate) fn validate_project_lock_roots<'lock>(
     root: &'lock BoundPythonLock,
     language: &LanguageLease,
@@ -55,15 +46,6 @@ pub(crate) fn validate_project_lock_roots<'lock>(
     let graph = validate_project_lock_model_roots(model, language, roots)?;
     root.recheck()?;
     Ok(graph)
-}
-
-pub(crate) fn validate_project_lock_model<'lock>(
-    model: &'lock PythonLockModel,
-    language: &LanguageLease,
-    roots: &[(String, String)],
-) -> Result<&'lock LockedGraph> {
-    let roots = plain_roots(roots)?;
-    validate_project_lock_model_roots(model, language, &roots)
 }
 
 pub(crate) fn validate_project_lock_model_roots<'lock>(
@@ -122,6 +104,7 @@ pub(crate) fn validate_project_lock_model_roots<'lock>(
     Ok(graph)
 }
 
+#[cfg(test)]
 pub(crate) fn project_lock_model(
     root: &BoundPythonLock,
     language: &LanguageLease,
@@ -347,6 +330,7 @@ pub(crate) fn portable_graph(
     })
 }
 
+#[cfg(test)]
 fn plain_roots(roots: &[(String, String)]) -> Result<Vec<PythonRoot>> {
     roots
         .iter()

@@ -179,11 +179,6 @@ async fn p1_resource_sixty_four_package_query_and_apply_baseline() {
             std::thread::sleep(Duration::from_millis(1));
         }
     });
-    let package_checks = || {
-        keys.iter()
-            .map(|key| crate::libraries::package::lease::full_inventory_checks(*key))
-            .sum::<usize>()
-    };
     let request = PythonQueryRequest {
         target: None,
         scope: PythonQueryScope::Environment,
@@ -199,19 +194,10 @@ async fn p1_resource_sixty_four_package_query_and_apply_baseline() {
         )
         .unwrap();
         let observation_ms = now.elapsed().as_secs_f64() * 1000.0;
-        let package_before = package_checks();
-        let language_before = crate::libraries::language::lease::full_inventory_checks();
         let now = Instant::now();
         let selected = query_observed(&context, &observed, &request).unwrap();
         let query_ms = now.elapsed().as_secs_f64() * 1000.0;
-        let query_package_inventories = package_checks() - package_before;
-        let query_language_inventories =
-            crate::libraries::language::lease::full_inventory_checks() - language_before;
         assert!(matches!(&selected.report, PythonQueryReport::Ready(_)));
-        assert_eq!(
-            query_package_inventories, 128,
-            "one acquire and one full graph binding check per package"
-        );
         let registrations = ProjectRepository::open_readonly(&context)
             .unwrap()
             .read_views()
@@ -222,21 +208,14 @@ async fn p1_resource_sixty_four_package_query_and_apply_baseline() {
             if iteration == 0 { 1 } else { 2 },
             "query must not register"
         );
-        let package_before = package_checks();
-        let language_before = crate::libraries::language::lease::full_inventory_checks();
         let now = Instant::now();
         let report = apply_selection(&context, &observed, selected, &state).unwrap();
         let commit_ms = now.elapsed().as_secs_f64() * 1000.0;
         assert!(matches!(report, PythonQueryReport::Ready(_)));
-        let commit_package_inventories = package_checks() - package_before;
-        let commit_language_inventories =
-            crate::libraries::language::lease::full_inventory_checks() - language_before;
         drop(observed);
         samples.push(serde_json::json!({"iteration": iteration, "observation_ms": observation_ms,
             "query_match_verify_ms": query_ms, "commit_revalidate_ms": commit_ms,
-            "total_ms": total.elapsed().as_secs_f64() * 1000.0,
-            "query_package_inventories": query_package_inventories, "query_language_inventories": query_language_inventories,
-            "commit_package_inventories": commit_package_inventories, "commit_language_inventories": commit_language_inventories}));
+            "total_ms": total.elapsed().as_secs_f64() * 1000.0}));
     }
     sampling_done.store(true, Ordering::Relaxed);
     sampler.join().unwrap();

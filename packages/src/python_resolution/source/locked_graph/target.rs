@@ -156,14 +156,6 @@ impl FrozenRegistryTarget {
     pub(crate) fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
     }
-    /// Pure data equality, never proof of an observed runtime or configuration.
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        self.fingerprint == other.fingerprint
-            && self.environment == other.environment
-            && self.supported.ordered() == other.supported.ordered()
-            && self.root_scope == other.root_scope
-            && self.semantics == other.semantics
-    }
     pub(crate) fn check_limits(&self, limits: FrozenTargetLimits) -> Result<(), LockedGraphError> {
         let fields = self.environment.each_ref().map(String::as_str);
         match &self.root_scope {

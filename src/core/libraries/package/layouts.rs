@@ -1,5 +1,7 @@
 //! Lightweight shared startup projection over immutable per-package trees.
-use super::lease::{LayoutLease, acquire_layout, acquire_layout_with_held_inputs};
+#[cfg(test)]
+use super::lease::acquire_layout;
+use super::lease::{LayoutLease, acquire_layout_with_held_inputs};
 use super::manifest::{self, LayoutManifest, PackageFacts};
 use crate::libraries::language::lease::LanguageLease;
 use crate::packages::python_environment::prefix::verify::{PrefixExpectedFile, TreeInventoryKind};
@@ -7,6 +9,7 @@ use crate::packages::python_environment::prefix::{
     EnvironmentStore, PrefixLimits, UnpublishedPrefix,
 };
 use crate::packages::python_resolution::source::registry_depot::closed::SharedRegistryPackageSource;
+#[cfg(test)]
 use crate::packages::python_wheel_source::InspectedWheelArchive;
 use crate::programs::OperationContext;
 use eyre::{Context, ContextCompat, Result, ensure};
@@ -274,6 +277,7 @@ pub(crate) fn prepare_package_batch(
     Ok(packages)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_layout(
     context: &OperationContext,
     language: &LanguageLease,
@@ -483,17 +487,6 @@ pub(crate) fn prepare_layout_with_sources(
         activation: false,
         projection,
     };
-    language
-        .check_binding()
-        .wrap_err("validating the held language before layout publication")?;
-    for p in &packages {
-        p.check_binding()?;
-    }
-    ensure!(
-        projection::verify_output(&prefix, &expected_files, value.projection.as_ref())?
-            == value.storage.inventory,
-        "verified layout output changed before publication"
-    );
     let result = prefix.publish_shared(
         &manifest::layout_name(&key),
         &serde_json::to_vec(&value)?,
@@ -525,6 +518,7 @@ pub(crate) fn prepare_layout_with_sources(
 }
 
 /// Read-only legacy lookup. Reserving a name cannot manufacture Ready facts.
+#[cfg(test)]
 pub(crate) fn reserve_layout(
     context: &OperationContext,
     language: [u8; 32],

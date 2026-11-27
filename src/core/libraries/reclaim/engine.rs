@@ -109,13 +109,6 @@ fn verify_group(
         let Some(owner) = OwnedObject::acquire(context, store, record.clone())? else {
             return Ok(None);
         };
-        let started = std::time::Instant::now();
-        owner.verify(context)?;
-        debug!(
-            "reclaim full verification {}: {:.6}s",
-            record.object.label(),
-            started.elapsed().as_secs_f64()
-        );
         owners.push((index, owner));
     }
     owners.sort_by_key(|(index, _)| *index);
@@ -139,17 +132,6 @@ pub(super) fn execute(
         ids.iter().copied().collect::<BTreeSet<_>>().len() == ids.len(),
         "duplicate reclaim objects"
     );
-    if let Some(group) = groups.iter().find(|group| group.len() > MAX_GROUP_OBJECTS) {
-        return Ok(report(
-            dry_run,
-            false,
-            failed(
-                group,
-                ReclaimStatus::Capacity,
-                "whole dependency group exceeds the 16-object protection capacity",
-            ),
-        ));
-    }
     if ids.is_empty() {
         return Ok(report(dry_run, true, Vec::new()));
     }
@@ -251,8 +233,6 @@ pub(super) fn execute(
                 #[cfg(test)]
                 super::tests::mark_event(context, owner, "renamed")?;
             }
-            control.sync_namespace(ControlNamespace::Journals)?;
-            control.sync_namespace(ControlNamespace::Catalog)?;
             owner.record.pending = true;
             #[cfg(test)]
             super::tests::mark_event(context, owner, "synced")?;

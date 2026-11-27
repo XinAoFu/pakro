@@ -10,7 +10,7 @@ use crate::config::{Config, Settings, SettingsExt, load_command_wrappers};
 use crate::file::display_path;
 use crate::lock_file::LockFile;
 use crate::toolset::{ToolVersion, Toolset};
-use crate::{backend, dirs, env, fake_asdf, file};
+use crate::{backend, dirs, env, file};
 use color_eyre::eyre::{Result, bail, eyre};
 use eyre::WrapErr;
 #[cfg(windows)]
@@ -1587,10 +1587,8 @@ async fn make_shim(target: &Path, shim: &Path) -> Result<()> {
     file::write_async(
         shim,
         format!(
-            "{GENERATED_SHELL_SHIM_HEADER}export ASDF_DATA_DIR={data_dir}\nexport PATH=\"{fake_asdf_dir}:$PATH\"\npakro x -- {target} \"$@\"\n",
-        data_dir = dirs::DATA.display(),
-        fake_asdf_dir = fake_asdf::setup()?.display(),
-        target = target.display()
+            "{GENERATED_SHELL_SHIM_HEADER}pakro x -- {target} \"$@\"\n",
+            target = target.display()
         ),
     )
     .await?;

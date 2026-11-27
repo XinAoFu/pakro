@@ -54,8 +54,3 @@ const PYPY_FIXTURE: &str = r###"[
   }
 ]
 "###;
-
-const PYPY_CHECKSUMS: &str = r###"<!doctype html>
-<html><body><h2>pypy3.12-v8.0.1 sha256:</h2>
-<pre class="literal-block">c10baeae4a61063a1183c4ee4e8324765ba736a3980323654efb31e79f1514db  pypy3.12-v8.0.1-macos_arm64.tar.gz</pre></body></html>
-"###;

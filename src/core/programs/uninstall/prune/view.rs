@@ -214,27 +214,6 @@ pub(in crate::programs::uninstall) fn read(
             .expect("fixed namespace")
             .insert(pending.journal.clone());
     }
-    match crate::libraries::language::recovery::pending_protections(context) {
-        Ok(roots) => {
-            for pending in roots {
-                journals
-                    .get_mut("languages")
-                    .expect("fixed namespace")
-                    .extend(pending.journals);
-                view.roots.insert(
-                    ReclaimId::Language(pending.language),
-                    (
-                        ReclaimStatus::PendingRecovery,
-                        "pending bytecode recovery".into(),
-                    ),
-                );
-            }
-        }
-        Err(error) => {
-            context.checkpoint()?;
-            view.unknown("pending bytecode recovery", format!("{error:#}"));
-        }
-    }
     for name in ["languages", "packages"] {
         if let Err(error) = snapshot_namespace(
             context,
@@ -493,8 +472,6 @@ fn scan_unknown(
         OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
         Mode::empty(),
     )?;
-    let mut count = 0usize;
-    let mut total = 0usize;
     for entry in directory.iter() {
         context.checkpoint()?;
         let entry = entry?;
@@ -502,14 +479,6 @@ fn scan_unknown(
         if matches!(raw, b"." | b"..") {
             continue;
         }
-        count += 1;
-        total = total
-            .checked_add(raw.len())
-            .context("namespace byte budget overflow")?;
-        ensure!(
-            count <= MAX_NODES && total <= 8 * 1024 * 1024,
-            "reclamation namespace budget exceeded"
-        );
         let name = std::str::from_utf8(raw)
             .map_err(|_| eyre::eyre!("unknown non-UTF8 managed-library entry"))?;
         if name == ".quarantine" {
@@ -527,14 +496,6 @@ fn scan_unknown(
                 if matches!(raw, b"." | b"..") {
                     continue;
                 }
-                count += 1;
-                total = total
-                    .checked_add(raw.len())
-                    .context("namespace byte budget overflow")?;
-                ensure!(
-                    count <= MAX_NODES && total <= 8 * 1024 * 1024,
-                    "reclamation namespace budget exceeded"
-                );
                 let capture = std::str::from_utf8(raw)
                     .map_err(|_| eyre::eyre!("unknown non-UTF8 quarantine entry"))?;
                 let relative = format!(".quarantine/{capture}");

@@ -29,6 +29,7 @@ pub(crate) enum Yanked {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sdists {
     Include,
+    #[cfg(test)]
     Exclude,
 }
 /// No implicit default: the coordinator supplies the session's policy.
@@ -71,6 +72,7 @@ pub(crate) enum PolicyNotice {
 pub(crate) struct CandidateChoice<'a> {
     file_index: usize,
     file: &'a SimpleFile,
+    #[allow(dead_code)]
     notices: Vec<PolicyNotice>,
     version: Version,
 }
@@ -81,20 +83,24 @@ impl CandidateChoice<'_> {
     pub(crate) fn file(&self) -> &SimpleFile {
         self.file
     }
+    #[cfg(test)]
     pub(crate) fn notices(&self) -> &[PolicyNotice] {
         &self.notices
     }
 }
 #[derive(Debug)]
 pub(crate) struct OrderedCandidates<'a> {
+    #[allow(dead_code)]
     project: &'a SimpleProject,
     candidates: Vec<CandidateChoice<'a>>,
     max_field: usize,
     // This one assessment's selected file passed static/constraint gates and
     // was rejected specifically by the conditional prerelease gate.
+    #[allow(dead_code)]
     selected_prerelease_rejected: bool,
 }
 impl OrderedCandidates<'_> {
+    #[cfg(test)]
     pub(crate) fn project(&self) -> &SimpleProject {
         self.project
     }
@@ -266,6 +272,7 @@ fn parse_constraints(
 
 /// This result is valid only for these explicit constraints. A resolver's
 /// learned conflict range is not an interchangeable constraint snapshot.
+#[cfg(test)]
 pub(crate) fn order_fresh_candidates<'a>(
     project: &'a SimpleProject,
     constraints: &[&str],
@@ -534,6 +541,7 @@ pub(crate) use cached::{
     CachedCandidateUniverse, assess_cached_candidate, classify_candidate_universe,
     prefer_candidate_priorities,
 };
+#[cfg(test)]
 pub(crate) struct ActiveCandidateContext<'a> {
     pub project: &'a SimpleProject,
     pub supported: &'a SupportedWheelTags,
@@ -564,6 +572,7 @@ pub(crate) fn order_fresh_candidate_universe<'a>(
         },
     )
 }
+#[cfg(test)]
 pub(crate) fn assess_active_candidate(
     context: ActiveCandidateContext<'_>,
     selected: usize,

@@ -12,6 +12,7 @@ pub(crate) struct ObservedArtifact {
     size: u64,
 }
 impl ObservedArtifact {
+    #[cfg(test)]
     pub(crate) fn filename(&self) -> &str {
         &self.filename
     }

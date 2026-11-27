@@ -61,14 +61,6 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        !self.tool.is_empty()
-            && self
-                .tool
-                .iter()
-                .all(|tool| !crate::programs::python::is_python_backend(&tool.ba))
-    }
-
     /// Positional tools augment configuration. A non-Python argument alone
     /// cannot make this an independent non-Python environment query.
     pub(super) async fn requires_shared_python(&self) -> Result<bool> {

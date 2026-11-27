@@ -10,6 +10,7 @@ use super::PackageInstallRequest;
 #[derive(Debug, Clone)]
 pub(crate) struct OwnedPackageRequest {
     pub request: PackageInstallRequest,
+    #[cfg(test)]
     pub source: ToolSource,
 }
 
@@ -49,6 +50,7 @@ pub(crate) fn merge_owned_requests(
                 key,
                 OwnedPackageRequest {
                     request,
+                    #[cfg(test)]
                     source: source.clone(),
                 },
             );

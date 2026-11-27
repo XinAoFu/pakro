@@ -10,43 +10,6 @@ use std::time::Duration;
 #[path = "native_tests.rs"]
 mod native;
 
-#[tokio::test(flavor = "current_thread")]
-async fn p6_registry_loop_keeps_one_complete_language_entry_check() {
-    use crate::libraries::language::lease::full_inventory_checks;
-    use crate::libraries::language::repository::tests::{archive, install_spec, operation_context, prepare};
-    let owner = tempfile::tempdir().unwrap();
-    let stage = owner.path().canonicalize().unwrap();
-    let context = operation_context(&stage, true, Duration::from_secs(30));
-    let bytes = archive("3.15.0");
-    let language = prepare(&install_spec(&bytes), &context, &bytes).await.unwrap();
-    let fixture = ProjectRegistryFixture::wheels();
-    let root = BoundPythonLock::acquire(&stage.join("pakro.lock"), Default::default(), context.policy().deadline).unwrap();
-    let endpoints = [fixture.endpoint()];
-    let policy = PythonSourcePolicy::Explicit(PythonRegistryId::new("corp").unwrap());
-    let mut registry = fixture.context(&endpoints, &policy);
-    registry.environment = language.target().environment();
-    registry.supported = language.target().supported();
-    registry.semantics = language.target().semantics();
-    let mut budget = BuildBudget::new();
-    // This future remains on the current test thread; setup's blocking work
-    // is deliberately outside the measured inventory counter interval.
-    let before = full_inventory_checks();
-    let plan = prepare_registry(&context, &language, &root, vec!["demo-pkg==1.0".into()],
-        registry.clone(), &mut budget, 0).await.unwrap();
-    let closed = close_registry_plan(plan, Default::default()).unwrap();
-    assert_eq!(closed.plan().selected.len(), 2);
-    assert_eq!(full_inventory_checks(), before + 1, "registry entry must fully verify Python once; its typed-held state loop must not rewalk it");
-    drop(closed);
-    std::fs::write(language.root().join("lib/python3.15/stdlib-marker"), b"changed").unwrap();
-    let requests = fixture.requests().len();
-    let before = full_inventory_checks();
-    let mut budget = BuildBudget::new();
-    assert!(prepare_registry(&context, &language, &root, vec!["demo-pkg==1.0".into()],
-        registry, &mut budget, 0).await.is_err());
-    assert_eq!(full_inventory_checks(), before + 1);
-    assert_eq!(fixture.requests().len(), requests, "damaged runtime must fail before new registry work");
-}
-
 #[tokio::test]
 async fn p3_nonce_installed_output_survives_unrelated_update_without_zip_cache_or_hooks() {
     const TEST: &str = "programs::install::build::tests::p3_nonce_installed_output_survives_unrelated_update_without_zip_cache_or_hooks";

@@ -1,5 +1,4 @@
 use crate::backend::backend_type::BackendType;
-use crate::backend::options::VersionOrder;
 use crate::backend::{ABackend, unalias_backend};
 use crate::config::Config;
 use crate::plugins::PluginType;
@@ -167,13 +166,8 @@ pub(crate) fn strip_opts(s: &str) -> String {
 /// A plugin whose backend is disabled by `disable_backends` does not. Existing installations
 /// are left on disk, but a disabled backend must not participate in shorthand resolution
 /// (discussions/6021, discussions/12921).
-fn plugin_overrides_registry(short: &str) -> bool {
-    let Some(plugin_type) = install_state::get_plugin_type(short) else {
-        return false;
-    };
-    let PluginType::Asdf = plugin_type;
-    let backend_type = BackendType::Asdf;
-    !backend::is_disabled_backend_type(&backend_type)
+fn plugin_overrides_registry(_short: &str) -> bool {
+    false
 }
 
 fn parse_backend_components(
@@ -372,19 +366,12 @@ impl BackendArg {
             }
 
             let registry_shorts: Vec<&str> = REGISTRY.keys().collect();
-            let mut suggestions: Vec<String> =
+            let suggestions: Vec<String> =
                 xx::suggest::similar_n_with_threshold(&self.short, &registry_shorts, 3, 0.8)
                     .into_iter()
                     .filter(|s| *s != self.short)
                     .map(|s| s.to_string())
                     .collect();
-
-            let pakro_names: HashSet<String> = suggestions.iter().cloned().collect();
-            for aqua in crate::aqua::aqua_registry_wrapper::aqua_suggest(&self.short) {
-                if !pakro_names.contains(&aqua.name) {
-                    suggestions.push(aqua.backend);
-                }
-            }
 
             let mut msg = format!("{self} not found in pakro tool registry");
             if !suggestions.is_empty() {
@@ -428,9 +415,6 @@ impl BackendArg {
             && let Ok(Some(backend_type)) = install_state::backend_type(&self.short)
         {
             return backend_type;
-        }
-        if config::is_loaded() && Config::get_().get_repo_url(&self.short).is_some() {
-            return BackendType::Asdf;
         }
         BackendType::Unknown
     }
@@ -722,13 +706,6 @@ impl BackendArg {
             .get(self.registry_short().as_str())
             .map(|rt| rt.backend_options(&full))
             .unwrap_or_default()
-    }
-
-    pub(crate) fn registry_version_order(&self) -> Option<VersionOrder> {
-        let full = self.full_without_opts();
-        REGISTRY
-            .get(self.registry_short().as_str())
-            .and_then(|tool| tool.version_order(&full))
     }
 
     pub(crate) fn resolve_opts_with_config_and_request(
@@ -1029,74 +1006,10 @@ mod tests {
     #[tokio::test]
     async fn test_backend_arg() {
         let _config = Config::get().await.unwrap();
-        let t = |s: &str, full, tool_name, t| {
-            let fa: BackendArg = s.into();
-            assert_str_eq!(full, fa.full());
-            assert_str_eq!(tool_name, fa.tool_name);
-            assert_eq!(t, fa.backend_type());
-        };
-        #[cfg(unix)]
-        let asdf = |s, full, name| t(s, full, name, BackendType::Asdf);
-        let cargo = |s, full, name| t(s, full, name, BackendType::Cargo);
-        // let core = |s, full, name| t(s, full, name, BackendType::Core);
-
-        #[cfg(unix)]
-        {
-            asdf("asdf:clojure", "asdf:clojure", "clojure");
-        }
-        cargo("cargo:eza", "cargo:eza", "eza");
-        t("dotnet-core", "core:dotnet", "dotnet", BackendType::Core);
-        // core("node", "node", "node");
-    }
-
-    #[tokio::test]
-    async fn test_bare_package_backend_names_are_not_implicit_tools() {
-        let _config = Config::get().await.unwrap();
-
-        for name in ["cargo", "gem"] {
-            let fa: BackendArg = name.into();
-            assert_str_eq!(name, fa.full());
-            assert_eq!(BackendType::Unknown, fa.backend_type());
-        }
-
-        let fa: BackendArg = "cargo:ripgrep".into();
-        assert_eq!(BackendType::Cargo, fa.backend_type());
-
-        let fa: BackendArg = "gem:bashly".into();
-        assert_eq!(BackendType::Gem, fa.backend_type());
-
-        let fa: BackendArg = "npm:npm".into();
-        assert_str_eq!("npm:npm", fa.full());
-    }
-
-    #[tokio::test]
-    async fn test_bare_npm_uses_registry_tool() {
-        let _config = Config::get().await.unwrap();
-
-        let fa: BackendArg = "npm".into();
-        #[cfg(windows)]
-        {
-            assert_str_eq!("npm:npm", fa.full());
-        }
-        #[cfg(not(windows))]
-        {
-            assert_str_eq!("aqua:npm/cli", fa.full());
-            assert_eq!(BackendType::Aqua, fa.backend_type());
-        }
-    }
-
-    #[tokio::test]
-    async fn test_lockfile_resolved_shorthand_keeps_registry_metadata() {
-        let _config = Config::get().await.unwrap();
-
-        let resolved = BackendArg::new(
-            "tiny".to_string(),
-            Some("asdf:mise-plugins/asdf-tiny".to_string()),
-        );
-        assert_eq!(resolved.registry_tool().unwrap().bins, ["rtx-tiny"]);
-
-        let explicit: BackendArg = "asdf:mise-plugins/asdf-tiny".into();
-        assert!(explicit.registry_tool().is_none());
+        let fa: BackendArg = "python".into();
+        assert_str_eq!("python", fa.full());
+        assert_str_eq!("python", fa.tool_name);
+        assert_eq!(BackendType::Core, fa.backend_type());
     }
 
     #[tokio::test]

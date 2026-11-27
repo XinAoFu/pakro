@@ -1,6 +1,0 @@
-description = "Serverless Framework"
-version_order = "semver"
-
-bins = ["serverless", "sls"]
-[[backends]]
-full = "asdf:mise-plugins/mise-serverless"

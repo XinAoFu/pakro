@@ -1018,7 +1018,7 @@ impl SettingsExt for Settings {
             .map(duration::parse_duration)
             .transpose()
             .unwrap()
-            .unwrap_or(crate::aqua::aqua_registry_wrapper::DEFAULT_AQUA_REGISTRY_CACHE_TTL)
+            .unwrap_or(duration::DAILY)
     }
 
     fn registry_cache_ttl(&self) -> Duration {
@@ -1382,124 +1382,6 @@ fn load() -> Result<Arc<Settings>> {
     }
     time!("try_get done");
     Ok(settings)
-}
-
-pub(crate) const DEFAULT_NODE_MIRROR_URL: &str = "https://nodejs.org/dist/";
-
-/// Node build settings that fall back to the environment variables node-build reads.
-pub(crate) trait SettingsNodeExt {
-    fn mirror_url(&self) -> Url;
-    fn ninja(&self) -> bool;
-    fn concurrency(&self) -> Option<usize>;
-    fn default_packages_file(&self) -> PathBuf;
-    fn cflags(&self) -> Option<String>;
-    fn configure_opts(&self) -> Option<String>;
-    fn make_opts(&self) -> Option<String>;
-    fn make_install_opts(&self) -> Option<String>;
-    fn configure_cmd(&self, install_path: &Path) -> String;
-    fn make_cmd(&self) -> String;
-    fn make_install_cmd(&self) -> String;
-}
-
-impl SettingsNodeExt for SettingsNode {
-    fn mirror_url(&self) -> Url {
-        let s = self
-            .mirror_url
-            .clone()
-            .or(env::var("NODE_BUILD_MIRROR_URL").ok())
-            .unwrap_or_else(|| DEFAULT_NODE_MIRROR_URL.to_string());
-        Url::parse(&s).unwrap()
-    }
-
-    fn ninja(&self) -> bool {
-        self.ninja.unwrap_or_else(|| which::which("ninja").is_ok())
-    }
-
-    fn concurrency(&self) -> Option<usize> {
-        self.concurrency
-            .map(|c| std::cmp::max(c, 1) as usize)
-            .or_else(|| {
-                if self.ninja() {
-                    None
-                } else {
-                    Some(num_cpus::get_physical())
-                }
-            })
-    }
-
-    fn default_packages_file(&self) -> PathBuf {
-        self.default_packages_file
-            .clone()
-            .or_else(|| {
-                env::var("NODE_DEFAULT_PACKAGES_FILE")
-                    .ok()
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| {
-                let p = env::HOME.join(".default-nodejs-packages");
-                if p.exists() {
-                    return p;
-                }
-                let p = env::HOME.join(".default-node-packages");
-                if p.exists() {
-                    return p;
-                }
-                env::HOME.join(".default-npm-packages")
-            })
-    }
-
-    fn cflags(&self) -> Option<String> {
-        self.cflags.clone().or_else(|| env::var("NODE_CFLAGS").ok())
-    }
-
-    fn configure_opts(&self) -> Option<String> {
-        self.configure_opts
-            .clone()
-            .or_else(|| env::var("NODE_CONFIGURE_OPTS").ok())
-    }
-
-    fn make_opts(&self) -> Option<String> {
-        self.make_opts
-            .clone()
-            .or_else(|| env::var("NODE_MAKE_OPTS").ok())
-    }
-
-    fn make_install_opts(&self) -> Option<String> {
-        self.make_install_opts
-            .clone()
-            .or_else(|| env::var("NODE_MAKE_INSTALL_OPTS").ok())
-    }
-
-    fn configure_cmd(&self, install_path: &Path) -> String {
-        let mut configure_cmd = format!("./configure --prefix={}", install_path.display());
-        if self.ninja() {
-            configure_cmd.push_str(" --ninja");
-        }
-        if let Some(opts) = self.configure_opts() {
-            configure_cmd.push_str(&format!(" {opts}"));
-        }
-        configure_cmd
-    }
-
-    fn make_cmd(&self) -> String {
-        let mut make_cmd = self.make.clone().unwrap_or_else(|| "make".into());
-        if let Some(concurrency) = self.concurrency() {
-            make_cmd.push_str(&format!(" -j{concurrency}"));
-        }
-        if let Some(opts) = self.make_opts() {
-            make_cmd.push_str(&format!(" {opts}"));
-        }
-        make_cmd
-    }
-
-    fn make_install_cmd(&self) -> String {
-        let make = self.make.clone().unwrap_or_else(|| "make".into());
-        let mut make_install_cmd = format!("{} install", make);
-        if let Some(opts) = self.make_install_opts() {
-            make_install_cmd.push_str(&format!(" {opts}"));
-        }
-        make_install_cmd
-    }
 }
 
 #[cfg(test)]
@@ -2480,36 +2362,5 @@ mod tests {
             settings.aqua.registries,
             Some(vec!["https://example.com/new".to_string()])
         );
-    }
-
-    #[test]
-    fn test_settings_node_build_cmds() {
-        let node = SettingsNode::default();
-        let path = Path::new("/tmp/install");
-
-        // Defaults
-        assert!(
-            node.configure_cmd(path)
-                .starts_with("./configure --prefix=/tmp/install")
-        );
-        assert!(node.make_cmd().starts_with("make"));
-        assert_eq!(node.make_install_cmd(), "make install");
-    }
-
-    #[test]
-    fn test_settings_node_build_cmds_with_opts() {
-        let node = SettingsNode {
-            configure_opts: Some("--verbose".to_string()),
-            make_opts: Some("-s".to_string()),
-            make_install_opts: Some("--no-strip".to_string()),
-            make: Some("gmake".to_string()),
-            concurrency: Some(4),
-            ..Default::default()
-        };
-
-        let path = Path::new("/tmp/install");
-        assert!(node.configure_cmd(path).contains("--verbose"));
-        assert!(node.make_cmd().starts_with("gmake -j4 -s"));
-        assert_eq!(node.make_install_cmd(), "gmake install --no-strip");
     }
 }

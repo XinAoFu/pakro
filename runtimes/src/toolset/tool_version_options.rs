@@ -40,12 +40,6 @@ pub struct RawBackendOptions {
 
 impl Eq for RawBackendOptions {}
 
-impl RawBackendOptions {
-    pub(crate) fn as_map(&self) -> &IndexMap<String, toml::Value> {
-        &self.values
-    }
-}
-
 impl Deref for RawBackendOptions {
     type Target = IndexMap<String, toml::Value>;
 
@@ -539,10 +533,6 @@ impl ToolOptions {
 
         // Check if it's a nested key that exists
         self.get_nested_value_exists(key)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&String, &toml::Value)> {
-        self.opts.iter()
     }
 
     // Check if a nested value exists without returning a reference

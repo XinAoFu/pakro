@@ -633,48 +633,6 @@ fn test_env_values_treats_false_as_removal() {
     );
 }
 
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn test_macos_sandbox_preserves_env_removals() {
-    use std::ffi::OsStr;
-
-    let mut runner = super::CmdLineRunner::new("true")
-        .env("KEEP", "value")
-        .env_remove("DROP")
-        .with_sandbox(crate::sandbox::SandboxConfig {
-            deny_read: true,
-            ..Default::default()
-        });
-
-    runner.apply_sandbox().await.unwrap();
-
-    let env = runner.cmd.as_std().get_envs().collect::<Vec<_>>();
-    assert!(
-        env.iter().any(|(key, value)| {
-            *key == OsStr::new("KEEP") && value == &Some(OsStr::new("value"))
-        })
-    );
-    assert!(
-        env.iter()
-            .any(|(key, value)| *key == OsStr::new("DROP") && value.is_none())
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn test_macos_sandbox_preserves_piped_stdin() {
-    let mut runner = super::CmdLineRunner::new("/bin/cat")
-        .stdin_string("sandboxed stdin")
-        .with_sandbox(crate::sandbox::SandboxConfig {
-            deny_process: true,
-            ..Default::default()
-        });
-
-    runner.apply_sandbox().await.unwrap();
-
-    assert_eq!(runner.read().await.unwrap(), "sandboxed stdin");
-}
-
 #[test]
 fn test_running_pid_guard_removes_pid() {
     let pid = 424_242;

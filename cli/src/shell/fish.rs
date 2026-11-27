@@ -19,7 +19,7 @@ impl Shell for Fish {
         let flags = opts.flags;
 
         let exe = exe.to_string_lossy();
-        let exe = escape(crate::windows_posix::executable_for_shell(&exe));
+        let exe = escape(exe);
         let description = "'Update pakro environment when changing directories'";
         let mut out = String::new();
 
@@ -166,16 +166,11 @@ impl Shell for Fish {
         // Empty entries are dropped, as they are in `prepend_env` and in `env::split_colon_list`:
         // an empty element of a fish list is the current directory, and a Windows PATH ending in
         // `;` -- the usual shape -- yields one from `split_paths`.
-        if env::is_path_key(key) || !cfg!(windows) && key == "__PAKRO_ORIG_PATH" {
-            let paths = crate::windows_posix::windows_path_entries_for_shell(v)
-                .into_iter()
-                .filter_map(|p| {
-                    if p.is_empty() {
-                        None
-                    } else {
-                        Some(escape(p.into()))
-                    }
-                })
+        if env::is_path_key(key) || key == "__PAKRO_ORIG_PATH" {
+            let paths = v
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(|p| escape(p.into()))
                 .join(" ");
             format!("set -gx {k} {paths}\n")
         } else {
@@ -188,21 +183,11 @@ impl Shell for Fish {
         let k = escape(key.into());
 
         match key {
-            env_key if env::is_path_key(env_key) => {
-                crate::windows_posix::windows_path_entries_for_shell(value)
-                    .into_iter()
-                    .filter_map(|path| {
-                        if path.is_empty() {
-                            None
-                        } else {
-                            Some(format!(
-                                "fish_add_path --global --path {}\n",
-                                escape(path.into())
-                            ))
-                        }
-                    })
-                    .collect::<String>()
-            }
+            env_key if env::is_path_key(env_key) => value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(|path| format!("fish_add_path --global --path {}\n", escape(path.into())))
+                .collect::<String>(),
             _ => {
                 let v = escape(value.into());
                 format!("set -gx {k} {v} ${k}\n")
@@ -212,21 +197,16 @@ impl Shell for Fish {
 
     fn move_prepend_env(&self, key: &str, value: &str) -> String {
         match key {
-            env_key if env::is_path_key(env_key) => {
-                crate::windows_posix::windows_path_entries_for_shell(value)
-                    .into_iter()
-                    .filter_map(|path| {
-                        if path.is_empty() {
-                            None
-                        } else {
-                            Some(format!(
-                                "fish_add_path --global --move --path {}\n",
-                                escape(path.into())
-                            ))
-                        }
-                    })
-                    .collect::<String>()
-            }
+            env_key if env::is_path_key(env_key) => value
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .map(|path| {
+                    format!(
+                        "fish_add_path --global --move --path {}\n",
+                        escape(path.into())
+                    )
+                })
+                .collect::<String>(),
             _ => self.prepend_env(key, value),
         }
     }

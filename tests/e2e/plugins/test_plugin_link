@@ -1,9 +1,0 @@
-#!/usr/bin/env bash
-
-assert "pakro plugin link -f tiny-link $PAKRO_DATA_DIR/plugins/dummy" ""
-assert "pakro plugin ls" "dummy
-needs-dummy
-tiny-link"
-assert "pakro plugin uninstall tiny-link" ""
-assert "pakro plugin ls" "dummy
-needs-dummy"

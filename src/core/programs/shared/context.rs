@@ -76,6 +76,7 @@ pub fn capture_operation_context(
 }
 
 impl OperationContext {
+    #[cfg(test)]
     pub(crate) fn same_invocation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }

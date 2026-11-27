@@ -15,7 +15,6 @@ use crate::config::{Config, SettingsExt};
 use crate::errors::Error;
 use crate::hooks::{Hooks, InstalledToolInfo};
 use crate::install_context::{InstallContext, install_dependency_declarations};
-use crate::plugins::PluginType;
 use crate::registry::REGISTRY;
 use crate::toolset::Toolset;
 use crate::toolset::helpers::TVTuple;
@@ -558,50 +557,11 @@ impl Toolset {
     /// Ensure all plugins for the requested tools are installed
     async fn ensure_plugins_installed(
         &self,
-        config: &Arc<Config>,
-        versions: &[ToolRequest],
-        opts: &InstallOptions,
+        _config: &Arc<Config>,
+        _versions: &[ToolRequest],
+        _opts: &InstallOptions,
     ) -> Vec<(ToolRequest, eyre::Error)> {
-        let mut plugin_errors = Vec::new();
-        let mut checked_backends = HashSet::new();
-
-        for tr in versions {
-            let ba = tr.ba();
-            if checked_backends.contains(ba) {
-                continue;
-            }
-            checked_backends.insert(ba.clone());
-
-            if let Ok(backend) = tr.backend()
-                && let Some(plugin) = backend.plugin()
-                && !plugin.is_installed()
-            {
-                let mpr = MultiProgressReport::get();
-                if let Err(e) = plugin
-                    .ensure_installed(config, &mpr, false, opts.dry_run)
-                    .await
-                    .or_else(|err| {
-                        if let Some(&Error::PluginNotInstalled(_)) = err.downcast_ref::<Error>() {
-                            Ok(())
-                        } else {
-                            Err(err)
-                        }
-                    })
-                {
-                    // Collect errors for all tools using this plugin
-                    for tr2 in versions {
-                        if tr2.ba() == ba {
-                            plugin_errors.push((
-                                tr2.clone(),
-                                eyre::eyre!("Plugin '{}' installation failed: {}", ba.short, e),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        plugin_errors
+        Vec::new()
     }
 
     /// Install tools using Kahn's algorithm for dependency ordering.
@@ -1029,39 +989,14 @@ impl Toolset {
 
     /// Install all plugins from an explicit plugin URL map.
     pub async fn ensure_config_plugins_installed_from_urls(
-        config: &Arc<Config>,
+        _config: &Arc<Config>,
         repo_urls: &HashMap<String, String>,
-        dry_run: bool,
+        _dry_run: bool,
     ) -> Result<()> {
-        if repo_urls.is_empty() {
-            return Ok(());
-        }
-
-        let mpr = MultiProgressReport::get();
-
-        for (plugin_key, url) in repo_urls {
-            let (plugin_type, name) = Self::parse_plugin_key(plugin_key)?;
-
-            // Skip empty plugin names (e.g., from malformed keys like "" or "asdf:")
-            if name.is_empty() {
-                warn!("skipping empty plugin name from key: {plugin_key}");
-                continue;
-            }
-
-            let plugin = plugin_type.plugin(name.to_string());
-            plugin.set_remote_url(url.clone());
-
-            if !plugin.is_installed() {
-                plugin
-                    .ensure_installed(config, &mpr, false, dry_run)
-                    .await?;
-            }
+        if let Some((plugin_key, _)) = repo_urls.iter().next() {
+            eyre::bail!("external plugins are not supported in pakro: {plugin_key}");
         }
         Ok(())
-    }
-
-    fn parse_plugin_key(key: &str) -> Result<(PluginType, &str)> {
-        PluginType::from_plugin_config(key)
     }
 }
 

@@ -7,9 +7,3 @@ static FRONTEND: OnceLock<Frontend> = OnceLock::new();
 pub fn register(frontend: Frontend) {
     let _ = FRONTEND.set(frontend);
 }
-pub(crate) fn subcommand_names() -> Vec<String> {
-    (FRONTEND
-        .get()
-        .expect("frontend::register must run before diagnostics")
-        .subcommand_names)()
-}

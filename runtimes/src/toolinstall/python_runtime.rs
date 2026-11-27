@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use eyre::{Context, ContextCompat, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
@@ -75,17 +75,6 @@ impl PythonRuntimeHandle {
         })
     }
 
-    pub(crate) fn from_protected_executable(
-        path: &Path,
-        protection: Arc<dyn RuntimeProtection>,
-    ) -> Result<Self> {
-        protection.check_binding()?;
-        let mut handle = Self::from_existing_executable(path)?;
-        protection.check_binding()?;
-        handle.protection = Some(protection);
-        Ok(handle)
-    }
-
     fn check_protection(&self) -> Result<()> {
         if let Some(protection) = &self.protection {
             protection.check_binding()?;
@@ -111,9 +100,7 @@ impl PythonRuntimeHandle {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "python_runtime_protection_tests.rs"]
-mod protection_tests;
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -917,160 +904,6 @@ async fn run_fixed_probe(
     }
     Ok(stdout)
 }
-
-/// Execute the one fixed, site-disabled layout observer under the caller's
-/// existing deadline. No arbitrary script or environment is accepted.
-pub(crate) async fn probe_layout(
-    handle: &PythonRuntimeHandle,
-    final_prefix: &Path,
-    stdout_limit: u64,
-    stderr_limit: u64,
-    deadline: Instant,
-) -> Result<Vec<u8>> {
-    ensure!(
-        cfg!(any(target_os = "macos", target_os = "linux")),
-        "Python runtime layout probe currently supports macOS/Linux"
-    );
-    ensure!(
-        stdout_limit != 0 && stderr_limit != 0,
-        "Python layout output limits must be nonzero"
-    );
-    let cwd = tempfile::tempdir().context("creating empty Python layout probe cwd")?;
-    let mut command = fixed_probe_command(
-        handle,
-        cwd.path(),
-        include_str!("python_runtime_layout_probe.py"),
-    );
-    command.arg(final_prefix);
-    run_fixed_probe(
-        handle,
-        command,
-        deadline,
-        stdout_limit.min(STDOUT_LIMIT),
-        stderr_limit.min(STDERR_LIMIT),
-    )
-    .await
-}
-
-/// Execute only the fixed pre-site code/cfg observer with bounded owned input.
-/// This wrong baseline awaits independent supervised-stdin behavior RED.
-pub(crate) async fn probe_startup_intercept(
-    handle: &PythonRuntimeHandle,
-    request: Vec<u8>,
-    stdout_limit: u64,
-    stderr_limit: u64,
-    deadline: Instant,
-) -> Result<Vec<u8>> {
-    run_startup_probe(handle, request, stdout_limit, stderr_limit, deadline, false).await
-}
-
-/// A separate fixed normal-empty observer; caller admission remains in D3.
-pub(crate) async fn probe_empty_environment(
-    handle: &PythonRuntimeHandle,
-    request: Vec<u8>,
-    stdout_limit: u64,
-    stderr_limit: u64,
-    deadline: Instant,
-) -> Result<Vec<u8>> {
-    run_startup_probe(handle, request, stdout_limit, stderr_limit, deadline, true).await
-}
-
-async fn run_startup_probe(
-    handle: &PythonRuntimeHandle,
-    request: Vec<u8>,
-    stdout_limit: u64,
-    stderr_limit: u64,
-    deadline: Instant,
-    normal: bool,
-) -> Result<Vec<u8>> {
-    ensure!(
-        request.len() <= 32 * 1024 * 1024,
-        "startup input limit exceeded"
-    );
-    ensure!(
-        stdout_limit != 0 && stderr_limit != 0,
-        "startup output limit must be nonzero"
-    );
-    ensure!(
-        Instant::now() < deadline,
-        "Python runtime startup probe timed out"
-    );
-    let cwd = tempfile::tempdir().context("creating empty Python startup probe cwd")?;
-    let marker = if normal {
-        "# PAKRO_RUNTIME_EMPTY_V1\n"
-    } else {
-        "# PAKRO_RUNTIME_STARTUP_V1\n"
-    };
-    let script = format!(
-        "{marker}{}\n{}",
-        include_str!("python_site_adapter.py"),
-        include_str!("python_runtime_startup_probe.py")
-    );
-    let mut command = Command::new(handle.executable());
-    if normal {
-        command.args(["-E", "-s", "-B", "-c"]);
-    } else {
-        command.args(FLAGS);
-    }
-    command
-        .arg(script)
-        .env_clear()
-        .env("LC_ALL", "C")
-        .current_dir(cwd.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    handle.check_protection_at_deadline(deadline)?;
-    let mut child = command
-        .spawn()
-        .context("launching selected Python startup runtime")?;
-    let mut stdin = child.stdin.take().context("Python startup stdin missing")?;
-    let stdout = child
-        .stdout
-        .take()
-        .context("Python startup stdout missing")?;
-    let stderr = child
-        .stderr
-        .take()
-        .context("Python startup stderr missing")?;
-    let result = tokio::time::timeout_at(deadline, async {
-        tokio::try_join!(
-            child.wait(),
-            read_bounded(stdout, stdout_limit.min(STDOUT_LIMIT)),
-            read_bounded(stderr, stderr_limit.min(STDERR_LIMIT)),
-            async move {
-                stdin.write_all(&request).await?;
-                stdin.shutdown().await
-            }
-        )
-    })
-    .await;
-    let (status, stdout, stderr, ()) = match result {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
-            kill_and_reap(&mut child).await?;
-            return Err(error).context("reading output or writing Python startup input");
-        }
-        Err(_) => {
-            kill_and_reap(&mut child).await?;
-            bail!("Python runtime startup probe timed out");
-        }
-    };
-    handle.check_protection_at_deadline(deadline)?;
-    if !status.success() {
-        let stderr: String = String::from_utf8_lossy(&stderr)
-            .chars()
-            .take(1024)
-            .collect();
-        bail!("Python runtime startup probe failed with {status}: {stderr}");
-    }
-    Ok(stdout)
-}
-
-#[cfg(all(test, unix))]
-#[path = "python_runtime_startup_tests.rs"]
-mod startup_tests;
 
 /// Observe a base Python runtime with a fixed standard-library script.
 ///

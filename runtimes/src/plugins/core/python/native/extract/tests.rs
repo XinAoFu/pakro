@@ -7,14 +7,12 @@ use std::time::Duration;
 mod archive_modes;
 mod owned;
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use pakro_store::Digest;
 use serde_json::{Value, json};
 
 use super::super::{

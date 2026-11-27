@@ -178,20 +178,7 @@ fn resolve_before_date_with_excludes(
 }
 
 fn default_minimum_release_age_applies(backend_arg: &BackendArg) -> bool {
-    matches!(
-        backend_arg.backend_type(),
-        BackendType::Aqua
-            | BackendType::Cargo
-            | BackendType::Core
-            | BackendType::Forgejo
-            | BackendType::Gem
-            | BackendType::Github
-            | BackendType::Gitlab
-            | BackendType::Go
-            | BackendType::Packslip
-            | BackendType::Spm
-            | BackendType::Ubi
-    )
+    matches!(backend_arg.backend_type(), BackendType::Core)
 }
 
 fn is_minimum_release_age_excluded(backend_arg: &BackendArg) -> bool {

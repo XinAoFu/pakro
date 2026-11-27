@@ -1,6 +1,5 @@
 //! Protocol fixtures exercise the owned extraction boundary, not real Python.
 use super::*;
-use crate::artifact_snapshot::spool_verified_reader;
 use crate::libraries::language::publication::verify_language;
 use crate::libraries::language::repository::{
     LanguageBuildOwner, LanguageInstallSpec, LanguageRepository, LanguageReservation,

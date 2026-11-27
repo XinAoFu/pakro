@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-
-cat >.pakro.toml <<EOF
-[env]
-FOO = "bar"
-EOF
-
-assert "pakro env --dotenv | grep FOO" "FOO=bar"

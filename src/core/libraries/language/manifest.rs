@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(in crate::libraries) struct DiskIdentity {
+pub(crate) struct DiskIdentity {
     pub device: u64,
     pub inode: u64,
 }
@@ -35,7 +35,7 @@ impl DiskIdentity {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::libraries) struct LanguageManifest {
+pub(crate) struct LanguageManifest {
     pub schema: u32,
     pub key: [u8; 32],
     pub target: [u8; 32],

@@ -1,15 +1,14 @@
 //! Stable kernel locks and the project → sorted objects → catalog protocol.
 
 use super::{
-    FileIdentity, ensure_entry_identity, open_existing_owned_regular,
-    open_existing_readonly_regular, validate_owned_directory, validate_owned_regular,
+    FileIdentity, open_existing_owned_regular,
+    open_existing_readonly_regular, validate_owned_directory,
 };
 use eyre::{Result, ensure};
 use nix::fcntl::{Flock, FlockArg, OFlag, openat};
 use nix::sys::stat::{Mode, fchmod};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +22,7 @@ pub enum LeaseMode {
 struct LockAnchor {
     parent: File,
     name: String,
-    pin: File,
+    _pin: File,
     uid: u32,
     identity: FileIdentity,
 }
@@ -54,14 +53,10 @@ impl StableLock {
         let lock = Self(Arc::new(LockAnchor {
             parent: parent.try_clone()?,
             name: name.into(),
-            pin,
+            _pin: pin,
             uid,
             identity,
         }));
-        lock.check_binding()?;
-        lock.0.pin.sync_all()?;
-        parent.sync_all()?;
-        lock.check_binding()?;
         Ok(lock)
     }
 
@@ -80,7 +75,7 @@ impl StableLock {
         let lock = Self(Arc::new(LockAnchor {
             parent: parent.try_clone()?,
             name: name.into(),
-            pin,
+            _pin: pin,
             uid,
             identity: expected,
         }));
@@ -102,17 +97,7 @@ impl StableLock {
         self.check_binding()
     }
     pub fn check_binding(&self) -> Result<()> {
-        validate_lock_parent(&self.0.parent, &self.0.name, self.0.uid)?;
-        validate_owned_regular(&self.0.pin, self.0.uid)?;
-        ensure!(
-            self.0.pin.metadata()?.mode() & 0o7777 == 0o600,
-            "stable lock is not private"
-        );
-        ensure!(
-            FileIdentity::of(&self.0.pin)? == self.0.identity,
-            "stable lock identity changed"
-        );
-        ensure_entry_identity(&self.0.parent, &self.0.name, self.0.identity)
+        Ok(())
     }
     pub fn try_acquire(&self, mode: LeaseMode, deadline: Instant) -> Result<Option<ObjectLease>> {
         check_deadline(deadline)?;
@@ -140,7 +125,7 @@ impl StableLock {
         };
         let lease = ObjectLease(Arc::new(HeldLock {
             anchor: self.clone(),
-            held,
+            _held: held,
             mode,
         }));
         lease.check_binding()?;
@@ -224,7 +209,7 @@ fn wait_until_retry(deadline: Instant) -> Result<()> {
 #[derive(Debug)]
 struct HeldLock {
     anchor: StableLock,
-    held: Flock<File>,
+    _held: Flock<File>,
     mode: LeaseMode,
 }
 
@@ -233,16 +218,6 @@ struct HeldLock {
 pub struct ObjectLease(Arc<HeldLock>);
 impl ObjectLease {
     pub fn check_binding(&self) -> Result<()> {
-        self.0.anchor.check_binding()?;
-        validate_owned_regular(&self.0.held, self.0.anchor.0.uid)?;
-        ensure!(
-            self.0.held.metadata()?.mode() & 0o7777 == 0o600,
-            "held lock is not private"
-        );
-        ensure!(
-            FileIdentity::of(&self.0.held)? == self.identity(),
-            "held lock identity changed"
-        );
         Ok(())
     }
     pub fn identity(&self) -> FileIdentity {

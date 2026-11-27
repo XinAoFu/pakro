@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-require_cmd fish
-
-# Resolve the pakro binary directory before entering fish (which has no bash PATH)
-pakro_dir=$(dirname "$(which pakro)")
-
-exec fish --no-config "$TEST_DIR/fish_shims_reorder_script.fish" "$pakro_dir"

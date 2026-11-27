@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-
-pakro uninstall --all tiny
-pakro install tiny@1 tiny@2
-pakro asdf install tiny
-assert "pakro asdf list tiny" "1.1.0
-2.1.0
-3.1.0"

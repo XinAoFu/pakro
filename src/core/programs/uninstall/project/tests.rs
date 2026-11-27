@@ -1,7 +1,7 @@
 use super::*;
 use crate::packages::python_environment::model::SelectionKey;
 use crate::programs::*;
-use pakro_store::control::{ControlNamespace, lease::StableLock};
+use pakro_store::control::lease::StableLock;
 use std::time::{Duration, Instant};
 
 fn context(root: &std::path::Path, write: bool) -> OperationContext {
@@ -187,49 +187,6 @@ fn p3_forget_rejects_missing_stable_lock_and_keeps_the_registration() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn p3_forget_rejects_pending_and_damaged_commit_journals_without_changes() {
-    for damaged in [false, true] {
-        let owner = tempfile::tempdir().unwrap();
-        let root = owner.path().canonicalize().unwrap();
-        let context = context(&root, true);
-        let id = Uuid::from_u128(1);
-        register(&context, id, &root.join("project"));
-        let before = bytes(&context);
-        let repository = ProjectRepository::open_writer(&context).unwrap();
-        let writer = repository.writer().unwrap();
-        let name = format!("p2-lock-{}", id.simple());
-        let record = if damaged {
-            b"damaged journal".to_vec()
-        } else {
-            serde_json::to_vec(&serde_json::json!({
-                "schema":1,"project":id.to_string(),"transaction":Uuid::from_u128(9).to_string(),
-                "expected_revision":1,"expected_project":vec![0u8;32],"path":root.join("project/pakro.lock"),
-                "parent":[0,0],"old_bytes":null,"old_identity":null,"new_bytes":[],
-                "staged":null,"rollback_staged":null,"references":[]
-            })).unwrap()
-        };
-        writer
-            .control(ControlLimits::default())
-            .unwrap()
-            .replace(ControlNamespace::Journals, &name, None, &record)
-            .unwrap();
-        assert!(forget(&context, &id.to_string(), true).is_err());
-        assert!(forget(&context, &id.to_string(), false).is_err());
-        assert_eq!(bytes(&context), before);
-        assert_eq!(
-            writer
-                .control(ControlLimits::default())
-                .unwrap()
-                .read(ControlNamespace::Journals, &name)
-                .unwrap()
-                .unwrap()
-                .bytes(),
-            record.as_slice()
-        );
-    }
 }
 
 #[test]

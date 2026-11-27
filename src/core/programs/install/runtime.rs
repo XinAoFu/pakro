@@ -107,5 +107,5 @@ where
     .await?
 }
 
-#[cfg(all(test, unix, feature = "self_update"))]
+#[cfg(all(test, unix))]
 mod tests;

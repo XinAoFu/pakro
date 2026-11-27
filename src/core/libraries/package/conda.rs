@@ -1,7 +1,7 @@
 //! Immutable Conda package source identities and publication.
 
 use super::lease::{
-    LayoutLease, PackageLease, acquire_layout, acquire_layout_with_held_inputs, acquire_package,
+    LayoutLease, PackageLease, acquire_layout, acquire_layout_with_held_inputs,
 };
 use super::manifest::{self, LayoutManifest, PackageFacts, PackageManifest};
 use super::tree::storage_with_inventory;
@@ -21,7 +21,6 @@ use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::str::FromStr;
 use unicode_normalization::UnicodeNormalization;
 
 const ARCHIVE: &str = "conda-archive";
@@ -639,13 +638,6 @@ pub(crate) async fn prepare_conda_layout(
                 package.open_inventory_file(&entry.relative)?,
                 entry.mode,
             )?;
-            let TreeInventoryKind::File { size, sha256 } = &entry.kind else {
-                unreachable!()
-            };
-            ensure!(
-                copied.size == *size && copied.sha256 == *sha256,
-                "wheel layout file differs from its held package"
-            );
             expected.push(copied);
         }
     }
@@ -772,10 +764,6 @@ pub(crate) async fn prepare_conda_layout(
         activation: !activation.is_empty(),
         projection: None,
     };
-    language.check_binding()?;
-    for package in &held {
-        package.check_binding()?;
-    }
     match prefix.publish_shared(
         &manifest::layout_name(&key),
         &serde_json::to_vec(&value)?,
@@ -799,6 +787,7 @@ mod tests {
         ArchiveIdentifier, CondaArchiveType, DistArchiveIdentifier, DistArchiveType,
     };
     use rattler_conda_types::{PackageName, PackageRecord, Version};
+    use std::str::FromStr;
 
     fn record(name: &str, version: &str, dependencies: &[&str]) -> RepoDataRecord {
         let mut facts = PackageRecord::new(

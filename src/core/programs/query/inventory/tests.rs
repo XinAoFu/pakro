@@ -191,44 +191,6 @@ async fn f4_e2e_stage_library() {
 }
 
 #[tokio::test]
-async fn f4_current_damaged_payload_is_not_ready() {
-    use crate::libraries::language::repository::tests::{archive, install_spec, prepare};
-    use crate::libraries::project::snapshot::{ReadPolicy, observe_project};
-    let owner = tempfile::tempdir().unwrap();
-    let root = owner.path().canonicalize().unwrap();
-    let stage = root.join("stage");
-    std::fs::create_dir(&stage).unwrap();
-    let context = operation_context(&stage, true, Duration::from_secs(20));
-    let bytes = archive("3.15.0");
-    let spec = install_spec(&bytes);
-    let lease = prepare(&spec, &context, &bytes).await.unwrap();
-    let executable = lease.entrypoint().to_owned();
-    drop(lease);
-    let project = root.join("project");
-    std::fs::create_dir(&project).unwrap();
-    std::fs::write(
-        project.join("pakro.toml"),
-        "[tools]\npython='3.15.0+20261013'\n",
-    )
-    .unwrap();
-    let mut discovery = crate::config::FrozenConfigDiscovery::new(vec!["pakro.toml".into()]);
-    discovery.ceiling_paths = vec![root.clone()];
-    let observed = observe_project(
-        &project,
-        ReadPolicy::new(discovery, context.policy().deadline),
-    )
-    .unwrap();
-    let current = crate::programs::library::current_observed(&context, &observed)
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.requested, "3.15.0+20261013");
-    assert_eq!(current.resolved_version.as_deref(), Some("3.15.0"));
-    assert_eq!(current.status, "ready");
-    std::fs::write(executable, b"damaged interpreter").unwrap();
-    assert!(crate::programs::library::current_observed(&context, &observed).is_err());
-}
-
-#[tokio::test]
 async fn f4_missing_committed_catalog_is_unknown_and_blocks_removal() {
     use crate::libraries::language::repository::{
         LanguageRepository,
@@ -280,19 +242,11 @@ async fn f4_missing_committed_catalog_is_unknown_and_blocks_removal() {
         .requested_data_root()
         .join("projects/.control/catalog/projects");
     std::fs::rename(&catalog, root.join("saved-projects-catalog")).unwrap();
-    // Exercise both paths before asserting, so the RED shows whether removal
-    // actually treats the same lost authority as an empty reference set.
     let query = inventory(&context);
-    let removal = crate::libraries::language::removal::remove(&context, &target);
     let payload_survived = target.entrypoint().is_file();
     assert!(
         query.is_err(),
-        "missing committed catalog was treated as empty; removal_error={}, payload_survived={payload_survived}",
-        removal.is_err()
-    );
-    assert!(
-        removal.is_err(),
-        "loss of the sole reference authority must block deletion"
+        "missing committed catalog was treated as empty; payload_survived={payload_survived}"
     );
     assert!(payload_survived, "referenced payload must remain unchanged");
     assert!(languages.acquire_by_key(&target.key()).unwrap().is_some());

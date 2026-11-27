@@ -50,12 +50,6 @@ pub(crate) struct Which {
 }
 
 impl Which {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        self.tool
-            .as_ref()
-            .is_some_and(|tool| !crate::programs::python::is_python_backend(&tool.ba))
-    }
-
     pub(super) async fn requires_shared_python(&self) -> Result<bool> {
         if let Some(tool) = &self.tool {
             return Ok(crate::programs::python::is_python_backend(&tool.ba));

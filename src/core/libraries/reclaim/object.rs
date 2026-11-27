@@ -1,20 +1,18 @@
 use super::*;
 use crate::libraries::language::manifest::LanguageManifest;
 use crate::libraries::package::manifest::{LayoutManifest, PackageManifest};
-use crate::packages::python_environment::prefix::verify::{
-    InventoryRoot, PrefixInventoryLimits, TreeInventory, observe_tree_inventory,
-};
+use crate::packages::python_environment::prefix::verify::TreeInventory;
 use eyre::{ContextCompat, WrapErr, ensure};
 use pakro_store::control::lease::{LeaseMode, ObjectLease, StableLock};
 use pakro_store::control::{
-    ControlLimits, ControlNamespace, FileIdentity, ReadStore, StoreWriter, ensure_entry_identity,
+    ControlNamespace, FileIdentity, ReadStore, StoreWriter, ensure_entry_identity,
     open_directory, open_trusted_store_with_deadline,
 };
 use std::{
     collections::BTreeMap,
     fs::File,
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 #[cfg(test)]

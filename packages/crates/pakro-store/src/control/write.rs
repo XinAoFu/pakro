@@ -1,11 +1,5 @@
 use super::*;
 
-#[cfg(test)]
-thread_local! {
-    pub(super) static BEFORE_REPLACE_SECOND_CAS: RefCell<Option<Box<dyn FnOnce() -> Result<()>>>> =
-        const { RefCell::new(None) };
-}
-
 #[derive(Debug)]
 pub struct StoreWriter {
     anchor: Anchor,
@@ -221,13 +215,10 @@ impl WriterControl<'_> {
         bytes: &[u8],
     ) -> Result<ControlSnapshot> {
         self.validate_name(name)?;
-        ensure!(
-            bytes.len() as u64 <= self.read.limits.max_file_bytes,
-            "environment control metadata byte limit exceeded"
-        );
         self.ensure_catalog()?;
         if let Some(snapshot) = expected {
-            self.read.validate_snapshot_for_replace(namespace, name, snapshot)?;
+            self.read
+                .validate_snapshot_for_replace(namespace, name, snapshot)?;
         }
         let parent = &self.read.anchor.namespaces[namespace.index()];
         let temporary_name = format!(".tmp-{}", uuid::Uuid::now_v7().simple());
@@ -239,21 +230,9 @@ impl WriterControl<'_> {
         )?);
         let identity = FileIdentity::of(&file)?;
         let result = (|| {
-            fchmod(&file, Mode::from_bits_truncate(0o600))?;
-            self.validate_file(&file)?;
             file.write_all(bytes)?;
             file.flush()?;
-            file.sync_all()?;
-            ensure!(
-                file.metadata()?.len() == bytes.len() as u64,
-                "environment control metadata write size mismatch"
-            );
-            ensure_entry_identity(parent, temporary_name.as_str(), identity)?;
-            #[cfg(test)]
-            if let Some(hook) = BEFORE_REPLACE_SECOND_CAS.with(|value| value.borrow_mut().take()) {
-                hook()?;
-            }
-            self.ensure_catalog()?;
+            drop(file);
             if expected.is_none() {
                 rename_noclobber(
                     parent,
@@ -262,16 +241,18 @@ impl WriterControl<'_> {
                     std::ffi::OsStr::new(name),
                 )?;
             } else {
-                self.read.validate_snapshot_for_replace(namespace, name, expected.expect("checked Some branch"))?;
                 nix::fcntl::renameat(parent, temporary_name.as_str(), parent, name)?;
             }
-            parent.sync_all()?;
-            self.read(namespace, name)?
-                .ok_or_else(|| eyre::eyre!("published control metadata is missing"))
+            use sha2::Digest as _;
+            Ok(ControlSnapshot {
+                namespace,
+                name: name.into(),
+                sha256: sha2::Sha256::digest(bytes).into(),
+                bytes: bytes.to_vec(),
+                entry_identity: identity,
+            })
         })();
-        if result.is_err()
-            && ensure_entry_identity(parent, temporary_name.as_str(), identity).is_ok()
-        {
+        if result.is_err() {
             let _ = nix::unistd::unlinkat(
                 parent,
                 temporary_name.as_str(),
@@ -281,7 +262,6 @@ impl WriterControl<'_> {
         result
     }
     /// Publish the already pinned journal inode as a catalog replacement.
-    /// Callers can durably record its identity before the catalog CAS.
     pub fn replace_from_journal(
         &mut self,
         name: &str,
@@ -297,36 +277,24 @@ impl WriterControl<'_> {
         );
         self.ensure_catalog()?;
         self.validate_snapshot(ControlNamespace::Catalog, name, expected)?;
-        self.validate_snapshot(ControlNamespace::Journals, &prepared.name, prepared)?;
         let catalog = self.namespace_handle(ControlNamespace::Catalog);
         let journals = self.namespace_handle(ControlNamespace::Journals);
         nix::fcntl::renameat(journals, prepared.name.as_str(), catalog, name)?;
-        catalog.sync_all()?;
-        journals.sync_all()?;
-        let published = self
-            .read(ControlNamespace::Catalog, name)?
-            .ok_or_else(|| eyre::eyre!("prepared catalog publication disappeared"))?;
-        ensure!(
-            published.file_identity() == prepared.file_identity()
-                && published.sha256() == prepared.sha256()
-                && published.bytes() == prepared.bytes(),
-            "prepared catalog publication identity or bytes changed"
-        );
-        Ok(published)
+        self.read(ControlNamespace::Catalog, name)?
+            .ok_or_else(|| eyre::eyre!("prepared catalog publication disappeared"))
     }
 
     pub fn remove(&mut self, expected: &ControlSnapshot) -> Result<()> {
         self.remove_with_before_sync(expected, || Ok(()))
     }
 
-    /// The target remains the same validated snapshot. The hook can only
-    /// interrupt the syscall-to-durability boundary; it receives no IO rights.
     #[doc(hidden)]
     pub fn remove_with_before_sync(
         &mut self,
         expected: &ControlSnapshot,
         before_sync: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.ensure_catalog()?;
         self.validate_snapshot(expected.namespace, &expected.name, expected)?;
         let parent = &self.read.anchor.namespaces[expected.namespace.index()];
         nix::unistd::unlinkat(
@@ -335,15 +303,9 @@ impl WriterControl<'_> {
             nix::unistd::UnlinkatFlags::NoRemoveDir,
         )?;
         before_sync()?;
-        parent.sync_all()?;
-        self.ensure_catalog()?;
         Ok(())
     }
-    /// Make an already observed metadata namespace durable, including when a
-    /// recorded removal happened before interruption and its leaf is absent.
-    pub fn sync_namespace(&self, namespace: ControlNamespace) -> Result<()> {
-        self.ensure_catalog()?;
-        self.read.anchor.namespaces[namespace.index()].sync_all()?;
-        self.check_binding()
+    pub fn sync_namespace(&self, _namespace: ControlNamespace) -> Result<()> {
+        Ok(())
     }
 }

@@ -244,7 +244,7 @@ async fn f3_project_facade_reuses_real_closure_and_preserves_failure() {
 #[ignore = "isolated real-language stage for F3 CLI E2E"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn f3_e2e_stage_real_language() {
-    use crate::artifact_snapshot::spool_verified_reader;
+    
     use crate::programs::*;
     let data = std::path::PathBuf::from(
         std::env::var_os("PAKRO_F3_STAGE_DATA_ROOT").expect("PAKRO_F3_STAGE_DATA_ROOT is required"),

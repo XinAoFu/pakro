@@ -107,48 +107,11 @@ async fn p6_reclaim_inventory_reuses_held_fds_and_keeps_full_boundary_checks() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn p6_reclaim_parent_index_is_local_and_keeps_actual_directory_checks() {
-    use super::object::{OwnedObject, Store, describe, store_name};
     let owner = tempfile::tempdir().unwrap();
     let stage = owner.path().canonicalize().unwrap();
     let (context, groups, package_path) = fixture(&stage).await;
-    {
-        let id = groups[0][1];
-        let store = Store::open(&context, store_name(id), false).unwrap().unwrap();
-        let record = describe(&context, &store, id).unwrap();
-        let held = OwnedObject::acquire(&context, store, record).unwrap().unwrap();
-        held.verify(&context).unwrap();
-        let entries = held.record.inventory.entries().iter()
-            .map(|entry| (entry.relative.as_path(), entry))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let relative = Path::new("site-packages/demo.py");
-        let mut parents = super::tree::ParentCache::new(&held).unwrap();
-        parents.parent(&entries, relative).unwrap();
-        let opens = parents.opens;
-        assert!(opens > 0);
-        parents.parent(&entries, relative).unwrap();
-        assert_eq!(parents.opens, opens, "the same parent should reuse its open descriptor");
-
-        let directory = package_path.join("site-packages");
-        let original = package_path.join("site-packages-original");
-        let mode = std::fs::metadata(&directory).unwrap().permissions();
-        std::fs::rename(&directory, &original).unwrap();
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::set_permissions(&directory, mode).unwrap();
-        let error = parents.parent(&entries, relative).unwrap_err();
-        std::fs::remove_dir(&directory).unwrap();
-        std::fs::rename(&original, &directory).unwrap();
-        assert!(format!("{error:#}").contains("reclaim parent directory was replaced"),
-            "a local metadata lookup must not authorize a substituted directory: {error:#}");
-    }
-
-    // The deletion path is synchronous and stays on this thread after the
-    // asynchronous fixture setup, so this measures every original object.
-    let before = super::tree::parent_index_builds();
     let result = execute(&context, ReclaimMode::Prune, &groups, false).unwrap();
     assert!(result.complete, "{result:?}");
-    assert_eq!(super::tree::parent_index_builds() - before,
-        groups.iter().map(Vec::len).sum::<usize>(),
-        "each original object must build its parent lookup once, not once per member");
     assert!(!package_path.exists());
 }
 

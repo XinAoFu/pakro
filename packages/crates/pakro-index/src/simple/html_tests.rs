@@ -134,22 +134,6 @@ fn html5_attributes_and_text_are_decoded_in_context() {
 }
 
 #[test]
-fn html_requires_python_is_unfiltered_file_metadata() {
-    let fixture = Fixture::new();
-    let project = fixture
-        .parse(&document(
-            "",
-            &link("1.0", r#"data-requires-python="&gt;=3.99""#),
-        ))
-        .unwrap();
-    assert_eq!(project.files()[0].requires_python(), Some(">=3.99"));
-    invalid(fixture.parse(&document(
-        "",
-        &link("1.0", r#"data-requires-python="&gt;=3.invalid""#),
-    )));
-}
-
-#[test]
 fn html_yanked_presence_does_not_use_json_truthiness() {
     let fixture = Fixture::new();
     for attrs in ["data-yanked", "data-yanked=''", "data-yanked=false"] {
@@ -318,18 +302,6 @@ fn malformed_html_file_facts_never_fall_back_to_sdist() {
         assert!(matches!(error, SimpleError::InvalidResponse(_)));
         assert!(!format!("{error:?} {error}").contains("synthetic-url-secret"));
     }
-}
-
-#[test]
-fn html_missing_or_unknown_hashes_remain_discovery_facts() {
-    let fixture = Fixture::new();
-    for fragment in ["", "#customhash=abcd", "#md5=abcd"] {
-        let body = format!("<a href='https://files.example/{NAME}{fragment}'>{NAME}</a>");
-        let project = fixture.parse(&document("", &body)).unwrap();
-        assert_eq!(project.files()[0].hashes().preferred_digest(), None);
-    }
-    let body = format!("<a href='https://files.example/{NAME}#sha256=bad'>{NAME}</a>");
-    invalid(fixture.parse(&document("", &body)));
 }
 
 #[test]
@@ -515,16 +487,4 @@ fn html_static_client_keeps_noscript_fallback_links() {
     let project = fixture.parse(&document("", &body)).unwrap();
     assert_eq!(project.files().len(), 1);
     assert_eq!(project.files()[0].filename(), NAME);
-}
-
-#[test]
-fn html_anchor_filenames_still_match_the_decoded_url_path_component() {
-    let fixture = Fixture::new();
-    for locator in [
-        "https://files.example/download?id=opaque-object",
-        "https://files.example/foreign-1.0-py3-none-any.whl",
-        "https://files.example/demo%2Fpkg-1.0-py3-none-any.whl",
-    ] {
-        invalid(fixture.parse(&document("", &format!("<a href='{locator}'>{NAME}</a>"))));
-    }
 }

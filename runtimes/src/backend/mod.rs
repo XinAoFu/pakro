@@ -23,13 +23,13 @@ use crate::file::{
 };
 use crate::install_before::resolve_before_date_for_tool;
 use crate::install_context::InstallContext;
-use crate::lockfile::{PlatformInfo, ProvenanceType};
+use crate::lockfile::PlatformInfo;
 use crate::path_env::PathEnv;
 use crate::platform::Platform;
 use crate::plugins::core::CORE_PLUGINS;
 use crate::plugins::{PluginType, VERSION_REGEX, is_python_prerelease};
 use crate::registry::{
-    REGISTRY, RegistryIdiomaticFile, full_to_url, normalize_remote, tool_enabled,
+    REGISTRY, RegistryIdiomaticFile, tool_enabled,
 };
 use crate::runtime_symlinks::is_runtime_symlink;
 use crate::tera::{contains_template_syntax, get_tera, render_str};
@@ -55,44 +55,16 @@ use versions::Versioning;
 
 use self::options::VersionOrder;
 
-pub(crate) mod aqua;
-pub(crate) mod asdf;
-pub mod asset_matcher;
 pub mod backend_type;
-pub(crate) mod cargo;
-pub(crate) mod conda;
-pub(crate) mod dotnet;
-mod external_plugin_cache;
-pub(crate) mod gem;
-pub(crate) mod github;
-pub(crate) mod go;
-pub(crate) mod http;
-pub(crate) mod jq;
 pub(crate) mod options;
-pub mod packslip;
 pub mod platform_target;
-mod platform_tokens;
-pub(crate) mod s3;
-pub(crate) mod spinel;
-pub(crate) mod spm;
 pub mod static_helpers;
-pub(crate) mod ubi;
-pub(crate) mod version_list;
-
-/// A tool returned by a built-in package registry search.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-pub(crate) struct BackendTool {
-    pub(crate) name: String,
-    pub(crate) description: Option<String>,
-}
 
 pub(crate) type ABackend = Arc<dyn Backend>;
 pub(crate) type BackendMap = BTreeMap<String, ABackend>;
 pub(crate) type BackendList = Vec<ABackend>;
 pub(crate) type IdiomaticVersion = (String, Option<ToolVersionOptions>);
 pub(crate) type VersionCacheManager = CacheManager<Vec<VersionInfo>>;
-
-pub(crate) const PAKRO_BINS_DIR: &str = ".pakro-bins";
 
 /// Why a backend's remote version listing failed.
 ///
@@ -155,18 +127,8 @@ pub(crate) fn backend_arg_is_preferred_registry_backend(ba: &BackendArg) -> bool
 /// `settings.use_versions_host = true` — the setting can still disable the
 /// host globally, but cannot re-enable it for backends that are not on this
 /// allowlist.
-fn versions_host_applies(backend_type: &BackendType, listing_opts: &ToolVersionOptions) -> bool {
-    match backend_type {
-        BackendType::Github
-        | BackendType::Gitlab
-        | BackendType::Forgejo
-        | BackendType::Ubi
-        | BackendType::Aqua
-        | BackendType::Core
-        | BackendType::Asdf => true,
-        BackendType::Http | BackendType::S3 => !listing_opts.contains_key("version_list_url"),
-        _ => false,
-    }
+fn versions_host_applies(backend_type: &BackendType, _listing_opts: &ToolVersionOptions) -> bool {
+    matches!(backend_type, BackendType::Core)
 }
 
 const VERSIONS_HOST_LOCAL_OPT_SOURCES: &[ToolOptionSource] = &[
@@ -202,52 +164,10 @@ fn listing_option_digest(opts: &ToolVersionOptions, version_listing_opt_keys: &[
     hash::hash_to_str(&values)
 }
 
-/// Remaps a backend-discovered path from the concrete install dir to the
-/// runtime path users put on PATH.
-///
-/// For fuzzy requests like `latest` or `1.46`, backends may discover bins under
-/// the resolved version dir, but PATH-facing callers should use `runtime_path()`
-/// for the same version. Remapping is limited to aliases in the same tool root;
-/// paths outside the install dir or aliases in another install root are returned
-/// unchanged.
-pub(crate) fn runtime_path_for_install_path(tv: &ToolVersion, path: PathBuf) -> PathBuf {
-    // install-into, system, and shared installs give the backend an explicit
-    // destination. Remapping a path below it through a fuzzy runtime alias can
-    // select an unrelated normal installation of the same requested version.
-    if tv.install_path_is_exact || tv.install_path_is_explicit {
-        return path;
-    }
-    let install_path = tv.install_path();
-    let runtime_path = tv.runtime_path();
-    // A re-resolved ToolVersion does not retain the transient destination flags
-    // used by install-into/system/shared installs. Never cross from a discovered
-    // shared/system install into a fuzzy alias in the primary user install root.
-    // Under the identity layout the install is a hashed directory in the install
-    // store and the runtime path is a link in the tool's own directory.
-    let hashed_alias = crate::install_layout::resolver::is_primary_install(&install_path)
-        && runtime_path.parent() == Some(tv.ba().installs_path());
-    if install_path.parent() != runtime_path.parent() && !hashed_alias {
-        return path;
-    }
-    if let Ok(relative_path) = path.strip_prefix(&install_path) {
-        if relative_path.as_os_str().is_empty() {
-            runtime_path
-        } else {
-            runtime_path.join(relative_path)
-        }
-    } else {
-        path
-    }
-}
-
 static STRICT_METADATA: AtomicBool = AtomicBool::new(false);
 
 pub fn set_strict_metadata(strict: bool) {
     STRICT_METADATA.store(strict, Ordering::Relaxed);
-}
-
-pub(crate) fn strict_metadata() -> bool {
-    STRICT_METADATA.load(Ordering::Relaxed)
 }
 
 /// Information about a GitHub/GitLab release for platform-specific tools
@@ -572,71 +492,20 @@ fn is_disabled_backend_name(backend: &str) -> bool {
 
 pub fn arg_to_backend(ba: BackendArg) -> Option<ABackend> {
     match ba.backend_type() {
-        BackendType::Core => {
-            CORE_PLUGINS
-                .get(&ba.short)
-                .or_else(|| {
-                    // this can happen if something like "corenode" is aliased to "core:node"
-                    ba.full()
-                        .strip_prefix("core:")
-                        .and_then(|short| CORE_PLUGINS.get(short))
-                })
-                .cloned()
-        }
-        BackendType::Aqua => Some(Arc::new(aqua::AquaBackend::from_arg(ba))),
-        BackendType::Asdf => Some(Arc::new(asdf::AsdfBackend::from_arg(ba))),
-        BackendType::Cargo => Some(Arc::new(cargo::CargoBackend::from_arg(ba))),
-        BackendType::Conda => Some(Arc::new(conda::CondaBackend::from_arg(ba))),
-        BackendType::Dotnet => Some(Arc::new(dotnet::DotnetBackend::from_arg(ba))),
-        BackendType::Forgejo => Some(Arc::new(github::UnifiedGitBackend::from_arg(ba))),
-        BackendType::Gem => Some(Arc::new(gem::GemBackend::from_arg(ba))),
-        BackendType::Github => Some(Arc::new(github::UnifiedGitBackend::from_arg(ba))),
-        BackendType::Gitlab => Some(Arc::new(github::UnifiedGitBackend::from_arg(ba))),
-        BackendType::Go => Some(Arc::new(go::GoBackend::from_arg(ba))),
-        BackendType::Packslip => Some(Arc::new(packslip::PackslipBackend::from_arg(ba))),
-        BackendType::Spinel => Some(Arc::new(spinel::SpinelBackend::from_arg(ba))),
-        BackendType::Spm => Some(Arc::new(spm::SPMBackend::from_arg(ba))),
-        BackendType::Http => Some(Arc::new(http::HttpBackend::from_arg(ba))),
-        BackendType::S3 => Some(Arc::new(s3::S3Backend::from_arg(ba))),
-        BackendType::Ubi => Some(Arc::new(ubi::UbiBackend::from_arg(ba))),
+        BackendType::Core => CORE_PLUGINS
+            .get(&ba.short)
+            .or_else(|| {
+                ba.full()
+                    .strip_prefix("core:")
+                    .and_then(|short| CORE_PLUGINS.get(short))
+            })
+            .cloned(),
         BackendType::Unknown => None,
     }
 }
 
-/// Returns backend option keys whose cached values should be replaced by current config.
-///
-/// Most keys affect installation/download identity, but backend-specific lists may also
-/// include layout options that are stored in the install manifest and should not be
-/// reused from stale cached options when config provides its own options.
-pub(crate) fn install_time_option_keys_for_type(backend_type: &BackendType) -> Vec<String> {
-    match backend_type {
-        BackendType::Http => http::install_time_option_keys(),
-        BackendType::S3 => s3::install_time_option_keys(),
-        BackendType::Github | BackendType::Gitlab | BackendType::Forgejo => {
-            github::install_time_option_keys()
-        }
-        BackendType::Ubi => ubi::install_time_option_keys(),
-        BackendType::Cargo => cargo::install_time_option_keys(),
-        BackendType::Go => go::install_time_option_keys(),
-        BackendType::Packslip => packslip::install_time_option_keys(),
-        BackendType::Aqua => aqua::install_time_option_keys(),
-        BackendType::Spinel => spinel::install_time_option_keys(),
-        BackendType::Spm => spm::install_time_option_keys(),
-        _ => vec![],
-    }
-}
-
-/// Returns true if a backend option's cached value should be replaced by current config.
-pub(crate) fn is_install_time_option_key_for_type(backend_type: &BackendType, key: &str) -> bool {
-    if matches!(backend_type, BackendType::Aqua) {
-        return aqua::is_install_time_option_key(key);
-    }
-
-    let install_time_keys = install_time_option_keys_for_type(backend_type);
-    install_time_keys.iter().any(|itk| itk == key)
-        || install_time_keys
-            .iter()
-            .any(|itk| key.starts_with("platforms.") && key.ends_with(&format!(".{itk}")))
+pub(crate) fn is_install_time_option_key_for_type(_backend_type: &BackendType, _key: &str) -> bool {
+    false
 }
 
 /// Normalize idiomatic file contents by removing comments and empty lines.
@@ -684,23 +553,10 @@ pub(crate) fn normalize_idiomatic_contents(contents: &str) -> String {
 }
 
 fn parse_registry_idiomatic_file(
-    path: &Path,
-    spec: &RegistryIdiomaticFile,
+    _path: &Path,
+    _spec: &RegistryIdiomaticFile,
 ) -> Result<Option<Vec<String>>> {
-    if !spec.has_parser() {
-        return Ok(None);
-    }
-    let contents = file::read_to_string(path)?;
-    // These parsers see the raw body rather than `normalize_idiomatic_contents`, so the mark has
-    // to come off here: an anchored pattern such as `(?m)^\s*version\s*:` simply stops matching.
-    let contents = file::strip_utf8_bom(&contents);
-    version_list::parse_version_list(
-        contents,
-        spec.version_regex,
-        spec.version_json_path,
-        spec.version_expr,
-    )
-    .map(Some)
+    Ok(None)
 }
 
 fn parse_matching_registry_idiomatic_file(
@@ -822,42 +678,15 @@ fn which_non_pristine_spawnable(bin: &str) -> Option<PathBuf> {
     which_in_dirs(dirs, bin, true)
 }
 
-pub(crate) fn which_no_shims_spawnable(bin: &str) -> Option<PathBuf> {
-    let dirs = env::PATH_NON_PRISTINE
-        .iter()
-        .filter(|p| !file::is_pakro_dispatch_dir(p))
-        .cloned();
-    which_in_dirs(dirs, bin, true)
-}
-
-pub(crate) async fn configured_toolset_or_path_which(
-    config: &Arc<Config>,
-    tools: impl IntoIterator<Item = String>,
-    bin: &str,
-) -> Result<Option<PathBuf>> {
-    let filtered = config
-        .get_tool_request_set()
-        .await?
-        .filter_by_tool(tools.into_iter().collect::<std::collections::HashSet<_>>());
-    if !filtered.tools.is_empty() {
-        let mut ts = filtered.into_toolset();
-        Box::pin(ts.resolve(config)).await?;
-        if let Some(bin) = ts.which_bin(config, bin).await {
-            return Ok(Some(bin));
-        }
-    }
-    Ok(which_non_pristine_executable(bin))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::args::{BackendArg, BackendResolution};
+    use crate::args::BackendArg;
     use crate::toolset::{ToolRequest, ToolSource};
     use regex::Regex;
     use std::fs;
     use std::sync::Arc;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    
 
     #[cfg(unix)]
     #[derive(Debug)]
@@ -1430,217 +1259,6 @@ mod tests {
             Some("packslip:github.com/jdx/hk[bin=hk]".to_string()),
         );
         assert!(backend_arg_is_preferred_registry_backend(&with_opts));
-    }
-
-    #[test]
-    fn test_runtime_path_for_install_path_remaps_install_subpath() -> Result<()> {
-        let temp_dir = tempfile::tempdir()?;
-        let short = format!(
-            "runtime-remap-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut backend = BackendArg::new_raw(
-            short.clone(),
-            None,
-            short.clone(),
-            None,
-            BackendResolution::new(false),
-        );
-        backend.set_installs_path(temp_dir.path().join("installs").join(&short));
-        fs::create_dir_all(backend.installs_path())?;
-
-        let install_path = backend.installs_path().join("1.0.1");
-        fs::create_dir_all(install_path.join("bin"))?;
-        file::make_symlink_or_file(
-            Path::new("./1.0.1"),
-            &backend.installs_path().join("latest"),
-        )?;
-
-        let request = ToolRequest::new(Arc::new(backend), "latest", ToolSource::Argument).unwrap();
-        let tv = ToolVersion::new(request, "1.0.1".into());
-
-        assert_eq!(
-            runtime_path_for_install_path(&tv, install_path.join("bin")),
-            tv.runtime_path().join("bin")
-        );
-
-        let external_path = temp_dir.path().join("external").join("bin");
-        assert_eq!(
-            runtime_path_for_install_path(&tv, external_path.clone()),
-            external_path
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_runtime_path_for_install_path_falls_back_without_symlink() -> Result<()> {
-        let temp_dir = tempfile::tempdir()?;
-        let short = format!(
-            "runtime-remap-missing-symlink-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut backend = BackendArg::new_raw(
-            short.clone(),
-            None,
-            short.clone(),
-            None,
-            BackendResolution::new(false),
-        );
-        backend.set_installs_path(temp_dir.path().join("installs").join(&short));
-        fs::create_dir_all(backend.installs_path())?;
-
-        let install_path = backend.installs_path().join("1.0.1");
-        fs::create_dir_all(install_path.join("bin"))?;
-
-        let request = ToolRequest::new(Arc::new(backend), "latest", ToolSource::Argument).unwrap();
-        let tv = ToolVersion::new(request, "1.0.1".into());
-
-        assert_eq!(
-            runtime_path_for_install_path(&tv, install_path.join("bin")),
-            install_path.join("bin")
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_runtime_path_for_exact_install_path_skips_runtime_alias() -> Result<()> {
-        let temp_dir = tempfile::tempdir()?;
-        let short = format!(
-            "runtime-remap-exact-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut backend = BackendArg::new_raw(
-            short.clone(),
-            None,
-            short.clone(),
-            None,
-            BackendResolution::new(false),
-        );
-        backend.set_installs_path(temp_dir.path().join("installs").join(&short));
-        fs::create_dir_all(backend.installs_path())?;
-
-        let normal_install = backend.installs_path().join("1.0.1");
-        fs::create_dir_all(normal_install.join("bin"))?;
-        file::make_symlink_or_file(
-            Path::new("./1.0.1"),
-            &backend.installs_path().join("latest"),
-        )?;
-
-        let request = ToolRequest::new(Arc::new(backend), "latest", ToolSource::Argument).unwrap();
-        let exact_install = temp_dir.path().join("install-into");
-        let mut tv = ToolVersion::new(request, "1.0.1".into());
-        tv.install_path = Some(exact_install.clone());
-        tv.install_path_is_exact = true;
-
-        assert_eq!(
-            runtime_path_for_install_path(&tv, exact_install.join("bin")),
-            exact_install.join("bin")
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_runtime_path_for_explicit_install_path_skips_primary_runtime_alias() -> Result<()> {
-        let temp_dir = tempfile::tempdir()?;
-        let short = format!(
-            "runtime-remap-explicit-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut backend = BackendArg::new_raw(
-            short.clone(),
-            None,
-            short.clone(),
-            None,
-            BackendResolution::new(false),
-        );
-        backend.set_installs_path(temp_dir.path().join("user/installs").join(&short));
-        fs::create_dir_all(backend.installs_path())?;
-
-        let normal_install = backend.installs_path().join("1.0.1");
-        fs::create_dir_all(normal_install.join("bin"))?;
-        file::make_symlink_or_file(
-            Path::new("./1.0.1"),
-            &backend.installs_path().join("latest"),
-        )?;
-
-        let request = ToolRequest::new(Arc::new(backend), "latest", ToolSource::Argument).unwrap();
-        let explicit_install = temp_dir
-            .path()
-            .join("system/installs")
-            .join(&short)
-            .join("content-version");
-        let mut tv = ToolVersion::new(request, "1.0.1".into());
-        tv.install_path = Some(explicit_install.clone());
-        tv.install_path_is_explicit = true;
-
-        assert_eq!(
-            runtime_path_for_install_path(&tv, explicit_install.join("bin")),
-            explicit_install.join("bin")
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn test_runtime_path_for_reresolved_shared_install_skips_primary_runtime_alias() -> Result<()> {
-        let temp_dir = tempfile::tempdir()?;
-        let short = format!(
-            "runtime-remap-reresolved-shared-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut backend = BackendArg::new_raw(
-            short.clone(),
-            None,
-            short.clone(),
-            None,
-            BackendResolution::new(false),
-        );
-        backend.set_installs_path(temp_dir.path().join("user/installs").join(&short));
-        fs::create_dir_all(backend.installs_path())?;
-
-        let normal_install = backend.installs_path().join("1.0.0");
-        fs::create_dir_all(normal_install.join("bin"))?;
-        file::make_symlink_or_file(
-            Path::new("./1.0.0"),
-            &backend.installs_path().join("latest"),
-        )?;
-
-        let request = ToolRequest::new(Arc::new(backend), "latest", ToolSource::Argument).unwrap();
-        let shared_install = temp_dir
-            .path()
-            .join("shared/installs")
-            .join(&short)
-            .join("1.0.1");
-        fs::create_dir_all(shared_install.join("bin"))?;
-        let mut tv = ToolVersion::new(request, "1.0.1".into());
-        // Re-resolution preserves the discovered path, but not the transient
-        // install_path_is_explicit flag from the original install command.
-        tv.install_path = Some(shared_install.clone());
-
-        assert_eq!(
-            runtime_path_for_install_path(&tv, shared_install.join("bin")),
-            shared_install.join("bin")
-        );
-
-        Ok(())
     }
 
     /// The regex-based matcher [`fuzzy_version_matches`] replaced, kept to show
@@ -2699,7 +2317,6 @@ pub trait Backend: Debug + Send + Sync {
                 })
                 .collect_vec();
             if versions.is_empty()
-                && self.get_type() != BackendType::Http
                 && self.unresolved_latest_version().is_none()
                 // A backend that just recorded a fetch failure already warned
                 // with the actual cause; "No versions found" on top of it reads
@@ -3896,10 +3513,6 @@ pub trait Backend: Debug + Send + Sync {
             tv.install_path = Some(legacy);
         }
 
-        if let Some(plugin) = self.plugin() {
-            plugin.is_installed_err()?;
-        }
-
         // Incomplete markers are keyed by logical tool/version rather than by
         // the physical install path. Use the same logical key as link and
         // uninstall so shared and system installs cannot have their marker
@@ -4924,20 +4537,7 @@ pub trait Backend: Debug + Send + Sync {
         if !versions_host_applies(&backend_type, listing_opts) {
             return Some(format!("{backend_type} backend has a direct source"));
         }
-        if let Some(plugin) = self.plugin()
-            && let Ok(Some(remote_url)) = plugin.get_remote_url()
-        {
-            // Check if remote matches the registry default
-            let normalized_remote =
-                normalize_remote(&remote_url).unwrap_or_else(|_| "INVALID_URL".into());
-            let shorthand_remote = REGISTRY
-                .get(plugin.name())
-                .and_then(|rt| rt.backends().first().map(|b| full_to_url(b)))
-                .unwrap_or_default();
-            if normalized_remote != normalize_remote(&shorthand_remote).unwrap_or_default() {
-                return Some("it has a non-default remote".to_string());
-            }
-        } else if !REGISTRY.contains_key(ba.short.as_str()) {
+        if !REGISTRY.contains_key(ba.short.as_str()) {
             return Some("it is not in the registry".to_string());
         } else if !backend_arg_is_preferred_registry_backend(ba) {
             // For non-plugin backends (e.g. github:, cargo:), check if the backend is the
@@ -6459,53 +6059,6 @@ pub(crate) fn default_operation_weights(count: usize) -> Vec<f64> {
                 .collect()
         }
     }
-}
-
-pub(crate) fn http_install_operation_count(
-    has_checksum_opt: bool,
-    platform_key: &str,
-    tv: &ToolVersion,
-) -> usize {
-    let settings = Settings::get();
-    let mut count = 2; // download + extraction
-    if has_checksum_opt {
-        count += 1;
-    }
-    let lockfile_enabled = settings.lockfile_enabled();
-    let has_lockfile_checksum = tv
-        .lock_platforms
-        .get(platform_key)
-        .and_then(|p| p.checksum.as_ref())
-        .is_some();
-    if lockfile_enabled || has_lockfile_checksum {
-        count += 1;
-    }
-    count
-}
-
-/// Check that the provenance type recorded in the lockfile is still enabled in settings.
-/// `is_disabled` receives the provenance type and returns `Ok(true)` when the corresponding
-/// setting is off, or `Err` for provenance types unexpected in the calling backend.
-pub(crate) fn ensure_provenance_setting_enabled(
-    tv: &ToolVersion,
-    platform_key: &str,
-    is_disabled: impl FnOnce(&ProvenanceType) -> Result<bool>,
-) -> Result<()> {
-    let provenance = tv
-        .lock_platforms
-        .get(platform_key)
-        .and_then(|pi| pi.provenance.as_ref());
-    let Some(provenance) = provenance else {
-        return Ok(());
-    };
-    if is_disabled(provenance)? {
-        return Err(eyre!(
-            "Lockfile requires {provenance} provenance for {tv} but the corresponding \
-             verification setting is disabled. This may indicate a downgrade attack. \
-             Enable the setting or update the lockfile."
-        ));
-    }
-    Ok(())
 }
 
 fn find_match_in_list(list: &[String], query: &str) -> Option<String> {

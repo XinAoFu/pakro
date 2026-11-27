@@ -97,7 +97,6 @@ fn publish(
         "verified artifact snapshot size changed"
     );
     publication.flush()?;
-    publication.as_file().sync_all()?;
     before_persist(publication.path());
     match publication.persist_noclobber(&path) {
         Ok(_) => {}

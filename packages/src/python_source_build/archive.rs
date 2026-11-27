@@ -37,10 +37,6 @@ impl WorkspaceReader {
         })
     }
 
-    pub(super) fn root(&self) -> &fs::File {
-        &self.root
-    }
-
     fn components<'a>(&self, path: &'a Path) -> Result<Vec<&'a std::ffi::OsStr>> {
         path.strip_prefix(&self.path)
             .or_else(|_| path.strip_prefix(&self.canonical_path))
@@ -531,9 +527,9 @@ pub(super) fn extract_raw(
     checkpoint(deadline)?;
     Ok(RawSourceTree {
         workspace,
-        native_cleanup: Default::default(),
         reader,
         root,
+        #[cfg(test)]
         format,
         deadline,
         max_file_bytes: limits.max_file_bytes,
@@ -690,13 +686,7 @@ fn unpack_zip(source: &mut VerifiedArtifact, tree: &mut Tree<'_>) -> Result<u64>
     };
     let directory = zip_directory::preflight(&mut input, limits)?;
     let view = zip_directory::ValidatedZipView::new(input, directory.eocd_end)?;
-    let mut archive = zip::ZipArchive::with_config(
-        zip::read::Config {
-            archive_offset: zip::read::ArchiveOffset::Known(0),
-        },
-        view,
-    )
-    .context("source ZIP metadata cannot be decoded")?;
+    let mut archive = zip::ZipArchive::new(view).context("source ZIP metadata cannot be decoded")?;
     ensure!(
         archive.len() == directory.entries.len(),
         "source ZIP member count changed after preflight"

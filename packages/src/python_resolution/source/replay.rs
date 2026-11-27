@@ -93,9 +93,11 @@ impl LockedRegistryArtifact<'_> {
     pub(crate) fn pin(&self) -> &ContentPin {
         self.slot.pin()
     }
+    #[cfg(test)]
     pub(crate) fn filename(&self) -> &str {
         self.artifact.filename()
     }
+    #[cfg(test)]
     pub(crate) fn digest(&self) -> Digest {
         self.artifact.digest()
     }
@@ -112,6 +114,7 @@ impl LockedRegistryArtifact<'_> {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> Option<SourceObservationKey> {
         match &self.provenance {
             ReplayProvenance::Cache

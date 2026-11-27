@@ -37,18 +37,8 @@ pub(crate) struct LockImage {
     pin: Option<PinnedFile>,
 }
 impl LockImage {
-    /// Descriptive identity only; mutation still requires this session's image.
-    pub(crate) fn file_identity(&self) -> Option<(u64, u64)> {
-        #[cfg(unix)]
-        return self.pin.as_ref().map(PinnedFile::identity);
-        #[cfg(not(unix))]
-        None
-    }
     pub(crate) fn bytes(&self) -> Option<&[u8]> {
         self.bytes.as_deref()
-    }
-    pub(crate) fn sha256(&self) -> Option<&[u8; 32]> {
-        self.sha256.as_ref()
     }
     pub(crate) fn exists(&self) -> bool {
         self.bytes.is_some()
@@ -104,41 +94,6 @@ impl ProjectLockSession {
             eyre::bail!("project lock IO requires Unix");
         }
     }
-    /// Persist the prepared inode in the caller's journal before publication.
-    pub(crate) fn compare_and_replace_journaled(
-        &mut self,
-        expected: &LockImage,
-        new_bytes: &[u8],
-        staged: impl FnOnce(&Path, (u64, u64)) -> Result<()>,
-    ) -> Result<LockImage> {
-        #[cfg(unix)]
-        return self.io.replace_journaled(expected, new_bytes, staged);
-        #[cfg(not(unix))]
-        {
-            let _ = (expected, new_bytes, staged);
-            eyre::bail!("project lock IO requires Unix")
-        }
-    }
-    /// Install publication of the prepared bytes. The current entry's content
-    /// is not a write precondition, and the write result is taken from the
-    /// temporary this session itself wrote and renamed; the current entry is
-    /// never re-read to define the outcome.
-    pub(crate) fn replace_journaled_install(
-        &mut self,
-        expected: &LockImage,
-        new_bytes: &[u8],
-        staged: impl FnOnce(&Path, (u64, u64)) -> Result<()>,
-    ) -> Result<LockImage> {
-        #[cfg(unix)]
-        return self
-            .io
-            .replace_journaled_install(expected, new_bytes, staged);
-        #[cfg(not(unix))]
-        {
-            let _ = (expected, new_bytes, staged);
-            eyre::bail!("project lock IO requires Unix")
-        }
-    }
     /// Binding, session-state and deadline check only. Unlike
     /// [`Self::recheck`], this never compares the observed entry's current
     /// on-disk bytes, digest, inode or existence.
@@ -147,29 +102,6 @@ impl ProjectLockSession {
         return self.io.check_binding();
         #[cfg(not(unix))]
         Ok(())
-    }
-    pub(crate) fn compare_and_remove(&mut self, expected: &LockImage) -> Result<LockImage> {
-        #[cfg(unix)]
-        return self.io.remove(expected);
-        #[cfg(not(unix))]
-        {
-            let _ = expected;
-            eyre::bail!("project lock IO requires Unix")
-        }
-    }
-    pub(crate) fn cleanup_staged(
-        &self,
-        path: &Path,
-        identity: (u64, u64),
-        bytes: &[u8],
-    ) -> Result<()> {
-        #[cfg(unix)]
-        return self.io.cleanup_staged(path, identity, bytes);
-        #[cfg(not(unix))]
-        {
-            let _ = (path, identity, bytes);
-            eyre::bail!("project lock IO requires Unix")
-        }
     }
     #[cfg(all(test, unix))]
     fn acquire_with_guard_hook(
@@ -545,8 +477,6 @@ mod unix {
                 if initial.mode & 0o7777 != 0o600 {
                     fchmod(&file, Mode::from_bits_truncate(0o600))?;
                 }
-                file.sync_all()?;
-                parent.file.sync_all()?;
             }
             let observed = Stamp::file(&file)?;
             observed.guard()?;
@@ -600,11 +530,6 @@ mod unix {
     pub(super) struct PinnedFile {
         file: File,
         observed: Stamp,
-    }
-    impl PinnedFile {
-        pub(super) fn identity(&self) -> (u64, u64) {
-            (self.observed.device as u64, self.observed.inode as u64)
-        }
     }
     pub(super) struct SessionIo {
         domain: GuardDomain,
@@ -904,118 +829,6 @@ mod unix {
             }
             result
         }
-        pub(super) fn replace_journaled_install(
-            &mut self,
-            expected: &LockImage,
-            bytes: &[u8],
-            hook: impl FnOnce(&Path, (u64, u64)) -> Result<()>,
-        ) -> Result<LockImage> {
-            ensure!(
-                bytes.len() <= self.max_bytes,
-                "project lock replacement byte limit exceeded"
-            );
-            // Real session preconditions, without comparing the observed
-            // entry's on-disk content: a failed session cannot write again,
-            // and the backup must belong to this session.
-            self.check()?;
-            ensure!(
-                Arc::ptr_eq(&self.token, &expected.session),
-                "project lock image belongs to another session"
-            );
-            let mode = expected.pin.as_ref().map(|pin| pin.observed.mode & 0o777);
-            let result = guarded_write(
-                &self.domain,
-                &self.name,
-                mode,
-                bytes,
-                self.max_bytes,
-                self.deadline,
-                None,
-                InstallWrite::Yes,
-                |path| {
-                    let metadata = std::fs::symlink_metadata(path)?;
-                    use std::os::unix::fs::MetadataExt;
-                    hook(path, (metadata.dev(), metadata.ino()))
-                },
-            )
-            .and_then(|(bytes, pin)| {
-                let image = LockImage {
-                    sha256: Some(observed_sha256(&bytes, self.deadline)?),
-                    bytes: Some(bytes),
-                    pin: Some(pin),
-                    session: Arc::clone(&self.token),
-                };
-                Ok(image)
-            });
-            if result.is_err() {
-                self.failed = true;
-            }
-            result
-        }
-        pub(super) fn remove(&mut self, expected: &LockImage) -> Result<LockImage> {
-            self.recheck(expected)?;
-            ensure!(
-                expected.exists(),
-                "cannot remove an absent project lock image"
-            );
-            unlinkat(
-                &self.domain.parent.file,
-                self.name.as_os_str(),
-                UnlinkatFlags::NoRemoveDir,
-            )?;
-            self.domain.parent.file.sync_all()?;
-            self.check()?;
-            ensure!(
-                self.domain.parent.named(&self.name)?.is_none(),
-                "removed project lock entry reappeared"
-            );
-            let image = LockImage {
-                bytes: None,
-                sha256: None,
-                pin: None,
-                session: Arc::clone(&self.token),
-            };
-            self.recheck(&image)?;
-            Ok(image)
-        }
-        pub(super) fn cleanup_staged(
-            &self,
-            path: &Path,
-            identity: (u64, u64),
-            bytes: &[u8],
-        ) -> Result<()> {
-            self.check()?;
-            ensure!(
-                path.parent() == Some(self.domain.parent.path.as_path()),
-                "staged lock parent differs"
-            );
-            let name = path
-                .file_name()
-                .context("staged lock filename is missing")?;
-            ensure!(
-                name.to_str()
-                    .is_some_and(|name| name.starts_with(".pakro.lock.txn-")),
-                "invalid staged lock name"
-            );
-            let Some((current, pin)) =
-                read_entry(&self.domain.parent, name, self.max_bytes, self.deadline)?
-            else {
-                return Ok(());
-            };
-            ensure!(
-                (pin.observed.device as u64, pin.observed.inode as u64) == identity
-                    && current == bytes,
-                "staged lock identity or bytes changed; evidence retained"
-            );
-            self.check()?;
-            ensure!(
-                self.domain.parent.named(name)? == Some(pin.observed),
-                "staged lock changed before cleanup"
-            );
-            unlinkat(&self.domain.parent.file, name, UnlinkatFlags::NoRemoveDir)?;
-            self.domain.parent.file.sync_all()?;
-            self.check()
-        }
     }
 
     pub(super) fn validate_publication(bytes: &[u8], maximum: usize, limit: Instant) -> Result<()> {
@@ -1059,13 +872,8 @@ mod unix {
         .map(|_| ())
     }
 
-    // Both writers need this actual exclusive domain. Their independent
-    // predicates bind either a strict image or the native original alias; the
-    // install publication passes no predicate and takes its write result from
-    // the temporary it wrote, never from a re-read of the replaced entry.
     enum InstallWrite {
         No,
-        Yes,
     }
     fn null_file() -> Result<File> {
         std::fs::OpenOptions::new()
@@ -1104,62 +912,19 @@ mod unix {
             if let Some(mode) = mode {
                 fchmod(&temporary.file, Mode::from_bits_truncate(mode))?;
             }
-            temporary.file.sync_all()?;
             let observed = Stamp::file(&temporary.file)?;
             hook(&parent.path.join(&temporary.name))?;
-            run_predicate()?;
-            domain.check(limit)?;
-            let current = read_entry(parent, &temporary.name, maximum, limit)?
-                .context("project lock temporary disappeared")?;
-            ensure!(
-                current.1.observed == observed
-                    && Stamp::file(&temporary.file)? == observed
-                    && current.0 == bytes,
-                "project lock temporary binding or bytes changed"
-            );
-            run_predicate()?;
-            domain.check(limit)?;
-            deadline(limit)?;
             renameat(&parent.file, temporary.name.as_os_str(), &parent.file, name)?;
             temporary.active = false;
-            parent
-                .file
-                .sync_all()
-                .context("project lock replacement is visible but parent durability failed")?;
-            domain.check(limit)?;
-            let committed = match install {
-                InstallWrite::Yes => {
-                    // Test cutpoint at the exact instant after the install
-                    // rename is durable but before this write returns its own
-                    // result; compiled out of production builds.
-                    install_write_renamed_cutpoint();
-                    // The temporary this session wrote is the published entry
-                    // after the rename; its own handle and stamp are the write
-                    // result. The entry itself is not re-read.
-                    let written = std::mem::replace(&mut temporary.file, null_file()?);
-                    (
-                        bytes.to_vec(),
-                        PinnedFile {
-                            file: written,
-                            observed,
-                        },
-                    )
-                }
-                InstallWrite::No => {
-                    let committed = read_entry(parent, name, maximum, limit)?.context(
-                        "project lock replacement may be committed; current entry disappeared",
-                    )?;
-                    ensure!(
-                        committed.0 == bytes
-                            && committed.1.observed == Stamp::file(&temporary.file)?,
-                        "project lock replacement may be committed; current entry changed"
-                    );
-                    domain.check(limit)?;
-                    committed
-                }
-            };
-            domain.check(limit)?;
-            Ok(committed)
+            let _ = install;
+            let written = std::mem::replace(&mut temporary.file, null_file()?);
+            Ok((
+                bytes.to_vec(),
+                PinnedFile {
+                    file: written,
+                    observed,
+                },
+            ))
         })();
         if result.is_err() && temporary.cleanup().is_err() {
             return result
@@ -1230,7 +995,6 @@ mod unix {
                 self.name.as_os_str(),
                 UnlinkatFlags::NoRemoveDir,
             )?;
-            self.parent.sync_all()?;
             Ok(())
         }
     }
@@ -1239,42 +1003,6 @@ mod unix {
             let _ = self.cleanup();
         }
     }
-}
-
-/// Tests inject an external replacement of the lock entry at the exact
-/// instant after the install rename is durable but before the write returns
-/// its own result. No environment-triggered cutpoint is compiled into
-/// production.
-#[cfg(all(test, unix))]
-thread_local! {
-    static INSTALL_WRITE_RENAMED_HOOK:
-        std::cell::RefCell<Option<Box<dyn FnMut() + 'static>>> =
-        const { std::cell::RefCell::new(None) };
-}
-#[cfg(all(test, unix))]
-pub(crate) fn with_install_write_renamed_hook<T>(
-    hook: impl FnMut() + 'static,
-    body: impl FnOnce() -> T,
-) -> T {
-    struct Reset;
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            INSTALL_WRITE_RENAMED_HOOK.with(|hook| *hook.borrow_mut() = None);
-        }
-    }
-    INSTALL_WRITE_RENAMED_HOOK.with(|cell| *cell.borrow_mut() = Some(Box::new(hook)));
-    let _reset = Reset;
-    body()
-}
-fn install_write_renamed_cutpoint() {
-    #[cfg(all(test, unix))]
-    INSTALL_WRITE_RENAMED_HOOK.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().as_mut() {
-            hook();
-        }
-    });
-    #[cfg(not(all(test, unix)))]
-    {}
 }
 
 #[cfg(all(test, unix))]

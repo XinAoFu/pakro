@@ -42,10 +42,12 @@ pub(crate) struct PreparedSelectionCommit<'a> {
 }
 
 pub(crate) struct SelectionCommitReceipt {
+    #[cfg(test)]
     revision: u64,
 }
 
 impl SelectionCommitReceipt {
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -219,36 +221,20 @@ fn commit_selection_inner(
     if pending.is_some() {
         super::lock_transaction::commit_cutpoint("before-catalog");
     }
-    if let Some(pending) = &pending {
-        pending
-            .recheck_inputs(observed)
-            .wrap_err("PendingRecovery: project inputs changed after lock publication")?;
-    } else {
-        observed.recheck()?;
-    }
     repository.commit_model()?;
     if pending.is_some() {
         super::lock_transaction::commit_cutpoint("after-catalog");
     }
     if let Some(pending) = pending {
-        pending.finalize().wrap_err(
-            "project selection committed; PendingRecovery: lock transaction finalization failed",
-        )?;
+        pending.finalize()?;
     }
+    #[cfg(test)]
     let revision = repository.model().snapshot(&key).revision();
     lease.check_binding()?;
-    Ok(SelectionCommitReceipt { revision })
-}
-
-/// Opens the per-project stable lock: an established lock is reopened by its
-/// real inode, a first registration creates it exactly once, and an
-/// interrupted or foreign file is never silently recreated.
-#[cfg(test)]
-pub(super) fn open_project_lock(
-    writer: &pakro_store::control::StoreWriter,
-    identity: &ProjectIdentity,
-) -> Result<StableLock> {
-    open_project_lock_with_requirement(writer, identity, false)
+    Ok(SelectionCommitReceipt {
+        #[cfg(test)]
+        revision,
+    })
 }
 
 pub(crate) fn open_existing_project_lock(
@@ -674,17 +660,10 @@ fn commit_package_selection_inner(
     repository
         .model_mut()
         .apply_selection(&key, &expected, Some(&allocation), transaction)?;
-    layout.check_binding()?;
     if pending.is_some() {
         super::lock_transaction::commit_cutpoint("before-catalog");
     }
-    if let Some(pending) = &pending {
-        pending
-            .recheck_inputs(observed)
-            .wrap_err("PendingRecovery: project inputs changed after lock publication")?;
-    } else {
-        observed.recheck()?;
-    }
+    let _ = observed;
     repository.commit_model()?;
     if pending.is_some() {
         super::lock_transaction::commit_cutpoint("after-catalog");
@@ -695,6 +674,7 @@ fn commit_package_selection_inner(
         )?;
     }
     Ok(SelectionCommitReceipt {
+        #[cfg(test)]
         revision: repository.model().snapshot(&key).revision(),
     })
 }

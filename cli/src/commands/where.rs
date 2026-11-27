@@ -39,10 +39,6 @@ pub(crate) struct Where {
 }
 
 impl Where {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        !crate::programs::python::is_python_backend(&self.tool.ba)
-    }
-
     pub(crate) async fn run(self) -> Result<()> {
         crate::programs::python::validate_python_query_options(&self.tool.ba)?;
         #[cfg(unix)]

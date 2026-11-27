@@ -24,8 +24,6 @@ mod test;
 #[cfg(test)]
 #[path = "build/lockfile_rollout.rs"]
 mod lockfile_rollout;
-#[path = "build/registry_url.rs"]
-mod registry_url;
 
 // Macro modules are declared at the crate root so `#[macro_use]` exposes
 // their macros crate-wide; their files live in `core/util/`.
@@ -50,13 +48,11 @@ pub mod cmd;
 // every `crate::x::…` path working without one file per alias.
 
 pub(crate) use pakro_util::{
-    deps_graph, gpg, inline_command, packslip_requirements, rand, redactions, remote_source,
-    sysconfig, timeout,
+    deps_graph, inline_command, redactions, sysconfig, timeout,
 };
 pub use pakro_util::{
-    dirs, duration, exit, forgejo, fuzzy, github, github_relay, gitlab, http, jobs, lock_file,
-    packslip_pins, parallel, path, platform, sandbox, semver, tokens, wildcard, windows_console,
-    windows_posix,
+    dirs, duration, exit, fuzzy, github, http, jobs, lock_file, parallel, path, platform,
+    semver, tokens, wildcard,
 };
 
 pub mod result {
@@ -100,35 +96,17 @@ pub mod tool_purgatory;
 #[path = "../runtimes/src/toolinstall/tool_stub.rs"]
 pub mod tool_stub;
 
-// Shims (`shims/`): the shim layer itself plus the fake-asdf compatibility
-// shims (platform-swapped like the rest of pakro's Windows modules).
-
-#[cfg_attr(not(windows), path = "../runtimes/src/shims/fake_asdf.rs")]
-#[cfg_attr(windows, path = "../runtimes/src/shims/fake_asdf_windows.rs")]
-mod fake_asdf;
 #[path = "../runtimes/src/shims/mod.rs"]
 pub mod shims;
 
-// Tool discovery (`registry/`): the baked registry, shorthands, the searchable
-// tool catalog, and the versions host.
+// Tool discovery (`registry/`): Python-only registry and shorthands.
 
 #[path = "../runtimes/src/registry/mod.rs"]
 pub mod registry;
 #[path = "../runtimes/src/registry/shorthands.rs"]
 mod shorthands;
-#[path = "../runtimes/src/registry/tool_catalog.rs"]
-pub mod tool_catalog;
 #[path = "../runtimes/src/registry/versions_host.rs"]
 mod versions_host;
-
-// Signed release manifests (`packslip/`).
-
-#[path = "../runtimes/src/packslip/mod.rs"]
-pub mod packslip;
-#[path = "../runtimes/src/packslip/packslip_forge.rs"]
-mod packslip_forge;
-#[path = "../runtimes/src/packslip/packslip_stamps.rs"]
-mod packslip_stamps;
 
 // General utilities (`util/`): small helpers shared across the crate.
 
@@ -150,10 +128,6 @@ pub mod logger;
 pub(crate) mod maplit;
 #[path = "core/util/migrate.rs"]
 pub mod migrate;
-#[path = "core/util/minisign.rs"]
-pub mod minisign;
-#[path = "core/util/sops.rs"]
-mod sops;
 #[path = "core/util/tera.rs"]
 pub mod tera;
 #[doc(hidden)]
@@ -161,21 +135,12 @@ pub mod tera;
 pub mod testing;
 #[path = "core/util/toml.rs"]
 pub mod toml;
-#[path = "core/util/upgrade_hint.rs"]
-pub mod upgrade_hint;
 #[path = "core/util/version.rs"]
 pub mod version;
-#[cfg(windows)]
-#[path = "core/util/windows_job.rs"]
-mod windows_job;
 
 // Subsystem directories keep their own `mod.rs` / entry files, and
 // `frontend.rs` stays at the root as the seam between core and `cli`.
 
-#[path = "core/agecrypt/mod.rs"]
-pub mod agecrypt;
-#[path = "../runtimes/src/aqua/mod.rs"]
-pub mod aqua;
 #[path = "../cli/src/args/mod.rs"]
 pub mod args;
 #[path = "../runtimes/src/backend/mod.rs"]

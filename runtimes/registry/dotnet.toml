@@ -1,5 +1,0 @@
-aliases = ["dotnet-core"]
-backends = ["core:dotnet", "asdf:mise-plugins/mise-dotnet"]
-description = ".NET SDK"
-idiomatic_files = ["global.json"]
-version_order = "semver"

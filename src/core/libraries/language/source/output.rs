@@ -7,39 +7,6 @@ use std::path::{Component, Path, PathBuf};
 
 const METADATA_BYTES: u64 = 16 * 1024 * 1024;
 
-/// One admission of the platform inspector's bounded output. This recipe
-/// publishes a self-contained CPython, with only the OS runtime left external.
-pub(super) fn verify_system_runtime_dependencies(output: &str) -> Result<std::collections::BTreeSet<String>> {
-    let mut libraries = std::collections::BTreeSet::new();
-    #[cfg(target_os = "macos")]
-    for line in output.lines().skip(1).map(str::trim).filter(|line| !line.is_empty()) {
-        let (library, _) = line.split_once(" (compatibility version ")
-            .context("unsupported source CPython Mach-O dependency report")?;
-        path_text(Path::new(library))?;
-        ensure!(Path::new(library).starts_with("/usr/lib") || Path::new(library).starts_with("/System/Library"),
-            "source CPython has an unsupported non-system dynamic dependency: {library}; provide static development libraries");
-        libraries.insert(library.to_owned());
-    }
-    #[cfg(target_os = "linux")]
-    for line in output.lines() {
-        ensure!(!line.contains("(RPATH)") && !line.contains("(RUNPATH)"),
-            "source CPython dynamic search paths are unsupported; provide static development libraries");
-        if line.contains("(NEEDED)") {
-            let library = line.split_once('[').and_then(|(_, tail)| tail.strip_suffix(']'))
-                .context("unsupported source CPython ELF dependency report")?;
-            ensure!(!library.is_empty() && !library.contains('/') && library.len() <= 256,
-                "source CPython has an unsupported non-system dynamic dependency: {library}; provide static development libraries");
-            libraries.insert(library.to_owned());
-        }
-        if let Some((_, tail)) = line.split_once("[Requesting program interpreter: ") {
-            let loader = Path::new(tail.strip_suffix(']').context("unsupported source CPython ELF interpreter report")?);
-            ensure!(["/lib", "/lib64", "/usr/lib", "/usr/lib64"].iter().any(|root| loader.starts_with(root)),
-                "source CPython depends on a non-system ELF loader");
-        }
-    }
-    Ok(libraries)
-}
-
 pub(crate) fn configuration_file(path: &Path) -> bool {
     let Some(parts) = path.components().map(|part| match part {
         Component::Normal(name) => name.to_str(), _ => None,
@@ -127,7 +94,7 @@ pub(crate) fn portable_output_digest(inventory: &TreeInventory, prefix: &Path,
 }
 
 #[cfg(unix)]
-pub(crate) use staged::{import_staged, stage_digest};
+pub(crate) use staged::import_staged;
 
 #[cfg(unix)]
 mod staged {
@@ -259,45 +226,6 @@ mod staged {
         let digest = portable_output_digest(&inventory, owner.final_path(), &layout, |path| owner.read_file(path, METADATA_BYTES))?;
         Ok((inventory, layout, digest))
     }
-
-    /// Candidate comparison for an Existing reservation. This makes no owner
-    /// or publication receipt and does not mutate the staged installation.
-    pub(crate) fn stage_digest(context: &OperationContext, stage: &Path, source_root: &Path,
-        build_root: &Path, tool_bin: &Path, bindings: &BTreeMap<String, PathBuf>) -> Result<[u8; 32]> {
-        let layout = SourcePythonLayout { schema: 1, bindings: bindings.clone(), system_runtime: None };
-        let adapted = adaptation(source_root, build_root, tool_bin, Path::new(LOGICAL_PREFIX))?;
-        let canonical = substitutions(&layout, Path::new(LOGICAL_PREFIX))?;
-        let mut hash = Sha256::new_with_prefix(b"pakro.source-python.output/v1\0");
-        let limits = PrefixInventoryLimits::default();
-        let mut total = 0u64;
-        for entry in entries(context, stage)? {
-            context.checkpoint()?;
-            let kind = match entry.kind {
-                Kind::Directory => TreeInventoryKind::Directory,
-                Kind::Link(target) => TreeInventoryKind::Symlink { target },
-                Kind::File => {
-                    let mut input = OpenOptions::new().read(true).custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK | nix::libc::O_CLOEXEC).open(&entry.path)?;
-                    let mut digest = Sha256::new();
-                    let mut size = 0u64;
-                    if configuration_file(&entry.relative) {
-                        let mut bytes = Vec::new();
-                        Read::by_ref(&mut input).take(METADATA_BYTES + 1).read_to_end(&mut bytes)?;
-                        let bytes = replace_metadata(&replace_metadata(&bytes, &adapted)?, &canonical)?;
-                        size = bytes.len() as u64; digest.update(bytes);
-                    } else {
-                        let mut buffer = [0u8; 32768];
-                        loop { context.checkpoint()?; let count = input.read(&mut buffer)?; if count == 0 { break; }
-                            size = size.checked_add(count as u64).filter(|n| *n <= limits.max_file_bytes).context("source Python staged file budget exceeded")?;
-                            digest.update(&buffer[..count]); }
-                    }
-                    total = total.checked_add(size).filter(|n| *n <= limits.max_total_bytes).context("source Python staged byte budget exceeded")?;
-                    TreeInventoryKind::File { size, sha256: digest.finalize().into() }
-                }
-            };
-            hash_entry(&mut hash, &entry.relative, entry.mode, &kind);
-        }
-        Ok(hash.finalize().into())
-    }
 }
 
 #[cfg(test)]
@@ -314,29 +242,6 @@ mod tests {
             assert!(std::str::from_utf8(&adapted).unwrap().starts_with(&format!("#!{prefix}/bin/python3.13\n")));
             let layout=SourcePythonLayout {schema:1,bindings:Default::default(),system_runtime:None};
             assert_eq!(replace_metadata(&adapted,&substitutions(&layout,Path::new(prefix)).unwrap()).unwrap(),original.as_bytes());
-        }
-    }
-
-    #[test]
-    fn p6_source_runtime_rejects_external_development_library_dependencies() {
-        #[cfg(target_os = "macos")]
-        {
-            let system = "/payload/bin/python3.13:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)\n";
-            verify_system_runtime_dependencies(system).unwrap();
-            for external in ["/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "@rpath/libssl.3.dylib", "@loader_path/../../sdk/libssl.3.dylib"] {
-                let report = format!("{system}\t{external} (compatibility version 3.0.0, current version 3.0.0)\n");
-                assert!(verify_system_runtime_dependencies(&report).is_err(), "accepted {external}");
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let system = "      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n 0x0000000000000001 (NEEDED) Shared library: [libc.so.6]\n";
-            verify_system_runtime_dependencies(system).unwrap();
-            verify_system_runtime_dependencies(&format!("{system} 0x1 (NEEDED) Shared library: [libssl.so.3]\n")).unwrap();
-            for external in ["/sdk/lib/libz.so.1", "/usr/local/lib/libssl.so.3"] {
-                assert!(verify_system_runtime_dependencies(&format!("{system} 0x1 (NEEDED) Shared library: [{external}]\n")).is_err());
-            }
-            assert!(verify_system_runtime_dependencies(&format!("{system} 0x1 (RUNPATH) Library runpath: [/sdk/lib]\n")).is_err());
         }
     }
 }

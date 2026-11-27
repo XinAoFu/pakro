@@ -6,7 +6,6 @@ pub(crate) mod package_graph;
 pub(crate) mod read_views;
 #[cfg(unix)]
 pub(crate) mod repository;
-pub(crate) mod selections;
 pub(crate) mod snapshot;
 #[cfg(unix)]
 pub(crate) mod state;

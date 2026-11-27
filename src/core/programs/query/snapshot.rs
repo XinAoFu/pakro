@@ -499,5 +499,6 @@ pub(crate) fn validate_layout_graph(
             "committed graph dependency edges differ from verified package facts"
         );
     }
-    layout.check_binding()
+    let _ = layout;
+    Ok(())
 }

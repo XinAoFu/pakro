@@ -177,51 +177,6 @@ fn install_pip_wrappers_windows(tv: &ToolVersion) -> Result<()> {
     Ok(())
 }
 
-/// Sort key for Python versions that handles miniconda's two versioning schemes correctly.
-///
-/// Miniconda has two formats:
-/// - Old format: `miniconda3-{conda_version}` (e.g., `miniconda3-3.16.0`, `miniconda3-4.7.12`)
-/// - New format: `miniconda3-{python_version}-{conda_version}` (e.g., `miniconda3-3.7-4.8.2`)
-///
-/// Returns a tuple for sorting: (distro_priority, prefix_order, is_not_latest, conda_version, python_version)
-/// distro_priority: 0 = other distros, 1 = miniconda, 2 = CPython (bare version numbers)
-fn python_version_sort_key(
-    version: &str,
-) -> (u8, u8, bool, Option<Versioning>, Option<Versioning>) {
-    // Check if this is a miniconda version and get prefix order
-    let (prefix_order, version_part) = if let Some(v) = version.strip_prefix("miniconda3-") {
-        (2u8, v)
-    } else if let Some(v) = version.strip_prefix("miniconda2-") {
-        (1u8, v)
-    } else if let Some(v) = version.strip_prefix("miniconda-") {
-        (0u8, v)
-    } else {
-        // Not miniconda - put other distros first (0), CPython (digit-starting) last (2)
-        let starts_with_digit = regex!(r"^\d").is_match(version);
-        return (if starts_with_digit { 2 } else { 0 }, 0, false, None, None);
-    };
-
-    // Handle "latest" specially - put first in each miniconda group
-    if version_part == "latest" {
-        return (1, prefix_order, false, None, None);
-    }
-
-    // Parse miniconda version: old format vs new format
-    // Old format has no dash in version part: "3.16.0"
-    // New format has dash separating python and conda: "3.7-4.8.2"
-    let (conda_version, python_version) = if let Some(dash_pos) = version_part.find('-') {
-        // New format: "3.7-4.8.2" -> python=3.7, conda=4.8.2
-        let python = &version_part[..dash_pos];
-        let conda = &version_part[dash_pos + 1..];
-        (Versioning::new(conda), Versioning::new(python))
-    } else {
-        // Old format: "3.16.0" -> conda=3.16.0, no python version
-        (Versioning::new(version_part), None)
-    };
-
-    (1, prefix_order, true, conda_version, python_version)
-}
-
 /// The original locked-source factory, shared by local pin matching and
 /// explicit acquisition. It performs no catalog, cache, config or network IO.
 fn pinned_runtime_plan(
@@ -769,75 +724,6 @@ impl PythonPlugin {
         infos(cpython)
     }
 
-    async fn fetch_precompiled_remote_versions(
-        &self,
-    ) -> eyre::Result<&Vec<(String, String, String)>> {
-        static PRECOMPILED_CACHE: Lazy<CacheManager<Vec<(String, String, String)>>> =
-            Lazy::new(|| {
-                CacheManagerBuilder::new(dirs::CACHE.join("python").join("precompiled.msgpack.z"))
-                    .with_fresh_duration(Settings::get().fetch_remote_versions_cache())
-                    .with_cache_key(python_precompiled_platform())
-                    .build()
-            });
-        PRECOMPILED_CACHE
-            .get_or_try_init_async(async || {
-                let settings = Settings::get();
-                let url_path = python_precompiled_url_path(&settings);
-                let rsp = HTTP_FETCH
-                    .get_bytes(format!("https://mise-versions.jdx.dev/tools/{url_path}"))
-                    .await?;
-                let mut decoder = GzDecoder::new(rsp.as_ref());
-                let mut raw = String::new();
-                decoder.read_to_string(&mut raw)?;
-                let platform = python_precompiled_platform();
-                let flavor = settings.python.precompiled_flavor.clone();
-                // order by version, whether it is a release candidate, date, and in the preferred order of install types
-                let rank = |v: &str, date: &str, name: &str| {
-                    let rc = if regex!(r"rc\d+$").is_match(v) { 0 } else { 1 };
-                    let v = Versioning::new(v);
-                    let date = date.parse::<i64>().unwrap_or_default();
-                    let install_type = if let Some(ref flavor) = flavor {
-                        // When flavor is set, prefer exact match
-                        let name_without_ext = name.trim_end_matches(".tar.gz");
-                        if name_without_ext.ends_with(flavor.as_str()) {
-                            0
-                        } else {
-                            1
-                        }
-                    } else if name.contains("install_only_stripped") {
-                        0
-                    } else if name.contains("install_only") {
-                        1
-                    } else {
-                        2
-                    };
-                    (v, rc, -date, install_type)
-                };
-                let versions = raw
-                    .lines()
-                    .filter(|v| v.contains(&platform))
-                    .filter(|v| filter_freethreaded(v, &flavor))
-                    .flat_map(|v| {
-                        // cpython-3.9.5+20210525 or cpython-3.9.5rc3+20210525
-                        regex!(r"^cpython-(\d+\.\d+\.[\da-z]+)\+(\d+).*")
-                            .captures(v)
-                            .map(|caps| {
-                                (
-                                    caps[1].to_string(),
-                                    caps[2].to_string(),
-                                    caps[0].to_string(),
-                                )
-                            })
-                    })
-                    // multiple dates can have the same version, so sort by date and remove duplicates by unique
-                    .sorted_by_cached_key(|(v, date, name)| rank(v, date, name))
-                    .unique_by(|(v, _, _)| v.to_string())
-                    .collect_vec();
-                Ok(versions)
-            })
-            .await
-    }
-
     async fn fetch_pypy_releases(&self) -> eyre::Result<&Vec<PypyRelease>> {
         static PYPY_CACHE: Lazy<CacheManager<Vec<PypyRelease>>> = Lazy::new(|| {
             CacheManagerBuilder::new(dirs::CACHE.join("python").join("pypy.msgpack.z"))
@@ -1184,18 +1070,6 @@ impl Backend for PythonPlugin {
     }
 }
 
-fn python_precompiled_created_at(date: &str) -> Option<String> {
-    if date.len() != 8 || !date.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    Some(format!(
-        "{}-{}-{}T00:00:00Z",
-        &date[..4],
-        &date[4..6],
-        &date[6..]
-    ))
-}
-
 fn python_precompiled_filename_from_url<'a>(url: &'a str, version: &str) -> Option<&'a str> {
     let (release, filename) = url
         .strip_prefix(PBS_RELEASE_DOWNLOAD_URL)?
@@ -1258,18 +1132,6 @@ fn select_python_precompiled(
             .map(|(_, release, filename)| (release.clone(), filename.clone()))
     };
     select(locked_filename).or_else(|| select(None))
-}
-
-fn python_precompiled_url_path(settings: &Settings) -> String {
-    if cfg!(windows) || cfg!(linux) || cfg!(macos) {
-        format!(
-            "python-precompiled-{}-{}.gz",
-            python_arch(settings),
-            python_os(settings)
-        )
-    } else {
-        "python-precompiled.gz".into()
-    }
 }
 
 fn validate_python_precompiled_settings(settings: &Settings) -> Result<()> {
@@ -1366,17 +1228,6 @@ fn resolve_python_arch<'a>(os: &str, arch: &'a str) -> &'a str {
     }
 }
 
-fn python_precompiled_platform() -> String {
-    let settings = Settings::get();
-    let os = python_os(&settings);
-    let arch = python_arch(&settings);
-    if let Some(flavor) = &settings.python.precompiled_flavor {
-        format!("{arch}-{os}-{flavor}")
-    } else {
-        format!("{arch}-{os}")
-    }
-}
-
 /// Map a PlatformTarget OS to the python-build-standalone OS string.
 fn python_os_for_target(target: &PlatformTarget) -> String {
     match target.os_name() {
@@ -1416,15 +1267,6 @@ fn pypy_version_str(release: &PypyRelease) -> Option<String> {
     Some(format!("pypy{major}.{minor}-{}", release.pypy_version))
 }
 
-/// Put the two halves of the python list together: pypy first, CPython after.
-///
-/// `python@latest` takes the tail, so CPython has to end up there. Concatenation rather than a
-/// sort: each half keeps the order its own source published, and nothing here compares a pypy
-/// version string against a CPython one — the two sources make no promise those are comparable.
-fn merge_pypy_and_cpython(pypy: Vec<VersionInfo>, cpython: Vec<VersionInfo>) -> Vec<VersionInfo> {
-    pypy.into_iter().chain(cpython).collect()
-}
-
 /// The `(platform, arch)` pair `versions.json` uses for the host, or `None` where PyPy publishes
 /// no build — notably Windows on arm64.
 fn pypy_platform_arch(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
@@ -1438,54 +1280,11 @@ fn pypy_platform_arch(os: &str, arch: &str) -> Option<(&'static str, &'static st
     }
 }
 
-/// Turn the PyPy index into version entries for `ls-remote` on `platform`/`arch`.
-///
-/// Releases with no archive for that pair are dropped: PyPy's platform coverage is uneven — 3.6 and
-/// 3.7 have no macOS arm64 build at all — and listing one would let a bare `pypy3.7` resolve to a
-/// version that then fails at download.
-///
-/// The order is PyPy's own: `versions.json` is newest-first, so reversing it gives oldest-first,
-/// and a bare `pypy3.10` — which takes the last prefix match — lands on whatever upstream lists
-/// as its most recent 3.10 build. Nothing here parses or compares the version strings; PyPy's
-/// `7.3.4rc2` and friends are exactly the shapes a semver comparator gets wrong.
-fn pypy_version_infos(releases: &[PypyRelease], platform: &str, arch: &str) -> Vec<VersionInfo> {
-    releases
-        .iter()
-        .rev()
-        .filter(|r| pypy_file_for(r, platform, arch).is_some())
-        .filter_map(|r| {
-            Some(VersionInfo {
-                version: pypy_version_str(r)?,
-                created_at: pypy_created_at(r.date.as_deref()),
-                ..Default::default()
-            })
-        })
-        // versions.json repeats a few releases verbatim
-        .unique_by(|v| v.version.clone())
-        .collect()
-}
-
-/// `versions.json` dates are plain `YYYY-MM-DD`; `created_at` wants a timestamp.
-fn pypy_created_at(date: Option<&str>) -> Option<String> {
-    let date = date?;
-    if date.len() != 10 {
-        return None;
-    }
-    Some(format!("{date}T00:00:00Z"))
-}
-
 fn pypy_file_for<'a>(release: &'a PypyRelease, platform: &str, arch: &str) -> Option<&'a PypyFile> {
     release
         .files
         .iter()
         .find(|f| f.platform == platform && f.arch == arch)
-}
-
-fn ensure_not_windows() -> eyre::Result<()> {
-    if cfg!(windows) {
-        bail!("Python source builds are not supported on Windows");
-    }
-    Ok(())
 }
 
 fn filter_freethreaded(v: &str, flavor: &Option<String>) -> bool {
@@ -1494,7 +1293,7 @@ fn filter_freethreaded(v: &str, flavor: &Option<String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(all(unix, feature = "self_update"))]
+    #[cfg(unix)]
     mod shared_bridge;
     use super::*;
 
@@ -1746,123 +1545,6 @@ mod tests {
     }
 
     #[test]
-    fn pypy_created_at_becomes_a_timestamp() {
-        assert_eq!(
-            pypy_created_at(Some("2024-08-28")).as_deref(),
-            Some("2024-08-28T00:00:00Z")
-        );
-        assert_eq!(pypy_created_at(None), None);
-        assert_eq!(pypy_created_at(Some("2024-08")), None);
-    }
-
-    /// `versions.json` repeats a handful of releases verbatim (`7.3.6rc1` appears twice for each
-    /// of 2.7/3.7/3.8), which would otherwise show up twice in `ls-remote`.
-    #[test]
-    fn pypy_version_infos_dedupes_and_dates() {
-        let mut releases = pypy_fixture();
-        let dupe = releases[0].clone();
-        releases.push(dupe);
-        let infos = pypy_version_infos(&releases, "linux", "x64");
-        // the fixture is index order, so the list is that reversed: the 3.10 release is last in
-        // the input (as the duplicate) and therefore first here
-        assert_eq!(
-            infos.iter().map(|v| v.version.as_str()).collect_vec(),
-            vec!["pypy3.10-7.3.17", "pypy2.7-7.3.23"]
-        );
-        assert_eq!(infos[0].created_at.as_deref(), Some("2024-08-28T00:00:00Z"));
-    }
-
-    /// The list is upstream's own order reversed, with nothing parsing the version strings.
-    /// `versions.json` is newest-first, and a bare `pypy3.10` takes the last prefix match, so the
-    /// newest 3.10 has to end up last among the 3.10 entries.
-    #[test]
-    fn pypy_version_infos_follow_the_index_order_reversed() {
-        let json = r#"[
-          {"pypy_version": "7.3.19", "python_version": "3.10.16", "date": "2025-02-26",
-           "files": [{"filename": "a", "arch": "x64", "platform": "linux", "download_url": "u"}]},
-          {"pypy_version": "7.3.17", "python_version": "3.10.14", "date": "2024-08-28",
-           "files": [{"filename": "b", "arch": "x64", "platform": "linux", "download_url": "u"}]},
-          {"pypy_version": "7.3.4rc2", "python_version": "2.7.18", "date": "2021-04-01",
-           "files": [{"filename": "c", "arch": "x64", "platform": "linux", "download_url": "u"}]},
-          {"pypy_version": "7.3.4", "python_version": "2.7.18", "date": "2021-04-04",
-           "files": [{"filename": "d", "arch": "x64", "platform": "linux", "download_url": "u"}]}
-        ]"#;
-        let releases: Vec<PypyRelease> = serde_json::from_str(json).unwrap();
-        let listed = pypy_version_infos(&releases, "linux", "x64")
-            .into_iter()
-            .map(|v| v.version)
-            .collect_vec();
-
-        // exactly the input read backwards — note 7.3.4 sits *before* 7.3.4rc2 upstream, and that
-        // is preserved rather than "corrected" by comparing the strings
-        assert_eq!(
-            listed,
-            vec![
-                "pypy2.7-7.3.4",
-                "pypy2.7-7.3.4rc2",
-                "pypy3.10-7.3.17",
-                "pypy3.10-7.3.19"
-            ]
-        );
-        // a bare `pypy3.10` takes the last prefix match
-        assert_eq!(
-            listed.iter().rfind(|v| v.starts_with("pypy3.10-")).unwrap(),
-            "pypy3.10-7.3.19"
-        );
-    }
-
-    /// PyPy's platform coverage is uneven, so a version listed on one host may have no archive on
-    /// another. Listing it there would let a bare `pypy2.7` resolve to something uninstallable.
-    #[test]
-    fn pypy_version_infos_drops_releases_with_no_archive_for_the_platform() {
-        let releases = pypy_fixture();
-        let listed = |platform, arch| {
-            pypy_version_infos(&releases, platform, arch)
-                .into_iter()
-                .map(|v| v.version)
-                .collect_vec()
-        };
-        // the 2.7 fixture release publishes linux/x64 only
-        assert_eq!(listed("win64", "x64"), vec!["pypy3.10-7.3.17"]);
-        assert_eq!(listed("linux", "aarch64"), vec!["pypy3.10-7.3.17"]);
-        assert_eq!(
-            listed("linux", "x64"),
-            vec!["pypy2.7-7.3.23", "pypy3.10-7.3.17"]
-        );
-        // neither fixture release publishes darwin/x64
-        assert!(listed("darwin", "x64").is_empty());
-        // and the order is the fixture's, reversed — 2.7 sits after 3.10 in the input
-        assert_eq!(
-            pypy_fixture()
-                .iter()
-                .filter_map(pypy_version_str)
-                .collect_vec(),
-            vec!["pypy3.10-7.3.17", "pypy2.7-7.3.23"]
-        );
-    }
-
-    /// `python@latest` resolves against the end of the list, so the merged list puts pypy first
-    /// and CPython after — by concatenation, without comparing any two version strings.
-    #[test]
-    fn merged_list_keeps_cpython_last() {
-        let vi = |v: &str| VersionInfo {
-            version: v.to_string(),
-            ..Default::default()
-        };
-        let pypy = vec![vi("pypy2.7-7.3.23"), vi("pypy3.10-7.3.17")];
-        let cpython = vec![vi("3.12.0"), vi("3.13.1")];
-
-        let merged = merge_pypy_and_cpython(pypy.clone(), cpython)
-            .into_iter()
-            .map(|v| v.version)
-            .collect_vec();
-
-        assert_eq!(merged.last().unwrap(), "3.13.1");
-        assert!(merged[..pypy.len()].iter().all(|v| v.starts_with("pypy")));
-        assert!(merged[pypy.len()..].iter().all(|v| !v.starts_with("pypy")));
-    }
-
-    #[test]
     fn python_options_reads_patch_sysconfig() {
         assert!(PythonOptions::new(&ToolVersionOptions::default()).patch_sysconfig());
         assert!(!PythonOptions::new(&opts_with("patch_sysconfig", "false")).patch_sysconfig());
@@ -1894,16 +1576,6 @@ mod tests {
 
         let opts = opts_with("patch_sysconfig", "true");
         assert!(PythonOptions::new(&opts).lockfile_options().is_empty());
-    }
-
-    #[test]
-    fn parses_python_precompiled_created_at() {
-        assert_eq!(
-            python_precompiled_created_at("20260611").as_deref(),
-            Some("2026-06-11T00:00:00Z")
-        );
-        assert_eq!(python_precompiled_created_at("2026-06-11"), None);
-        assert_eq!(python_precompiled_created_at("notadate"), None);
     }
 
     #[test]

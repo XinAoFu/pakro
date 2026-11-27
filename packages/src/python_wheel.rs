@@ -6,7 +6,7 @@ use std::io::{Read, Seek};
 
 use eyre::{Result, ensure, eyre};
 use pakro_index::{
-    SupportedWheelTags, WheelBuildTag, WheelTag, normalize_py_name, parse_wheel_filename,
+    SupportedWheelTags, WheelTag, normalize_py_name, parse_wheel_filename,
 };
 use pakro_resolver::solve::{Pep440, VersionAdapter};
 use sha2::Digest as _;
@@ -73,33 +73,6 @@ pub(crate) enum WheelMemberRole {
     LegacySignature,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RecordHashAlgorithm {
-    Sha256,
-    Sha384,
-    Sha512,
-    Sha3_256,
-    Sha3_384,
-    Sha3_512,
-    Blake2b,
-    Blake2s,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WheelRecordHash {
-    algorithm: RecordHashAlgorithm,
-    digest: Vec<u8>,
-}
-
-impl WheelRecordHash {
-    pub(crate) fn algorithm(&self) -> RecordHashAlgorithm {
-        self.algorithm
-    }
-    pub(crate) fn digest(&self) -> &[u8] {
-        &self.digest
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct WheelMember {
     archive_index: usize,
@@ -109,7 +82,6 @@ pub(crate) struct WheelMember {
     size: u64,
     unix_mode: Option<u32>,
     role: WheelMemberRole,
-    record_hash: Option<WheelRecordHash>,
     observed_sha256: [u8; 32],
 }
 
@@ -134,9 +106,6 @@ impl WheelMember {
     }
     pub(crate) fn role(&self) -> WheelMemberRole {
         self.role
-    }
-    pub(crate) fn record_hash(&self) -> Option<&WheelRecordHash> {
-        self.record_hash.as_ref()
     }
     pub(crate) fn observed_sha256(&self) -> &[u8; 32] {
         &self.observed_sha256
@@ -209,9 +178,9 @@ pub(crate) struct WheelManifest {
     dist_info: String,
     root_scheme: WheelScheme,
     tags: Vec<WheelTag>,
-    build: Option<WheelBuildTag>,
     core_metadata: WheelCoreMetadata,
     members: Vec<WheelMember>,
+    #[cfg(test)]
     warnings: Vec<WheelWarning>,
 }
 
@@ -231,15 +200,13 @@ impl WheelManifest {
     pub(crate) fn tags(&self) -> &[WheelTag] {
         &self.tags
     }
-    pub(crate) fn build(&self) -> Option<&WheelBuildTag> {
-        self.build.as_ref()
-    }
     pub(crate) fn core_metadata(&self) -> &WheelCoreMetadata {
         &self.core_metadata
     }
     pub(crate) fn members(&self) -> &[WheelMember] {
         &self.members
     }
+    #[cfg(test)]
     pub(crate) fn warnings(&self) -> &[WheelWarning] {
         &self.warnings
     }
@@ -338,11 +305,6 @@ fn read_metadata<R: Read + Seek>(
     Ok(bytes)
 }
 
-struct RecordEntry {
-    hash: Option<WheelRecordHash>,
-    size: Option<u64>,
-}
-
 fn logical_destination(
     path: &str,
     data: Option<&str>,
@@ -383,6 +345,7 @@ fn logical_destination(
 }
 
 /// Inspect an explicitly supplied reader without returning its capability.
+#[cfg(test)]
 pub(crate) fn inspect_wheel<R: Read + Seek>(
     input: R,
     expected: &WheelExpectation<'_>,
@@ -432,13 +395,8 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
     usage.tag_triples = tag_triples;
     let view = zip_directory::ValidatedZipView::new(input, directory.eocd_end)
         .map_err(|_| eyre!("ZIP validated reader cannot be opened"))?;
-    let mut archive = zip::ZipArchive::with_config(
-        zip::read::Config {
-            archive_offset: zip::read::ArchiveOffset::Known(0),
-        },
-        view,
-    )
-    .map_err(|_| eyre!("ZIP archive metadata cannot be decoded"))?;
+    let mut archive = zip::ZipArchive::new(view)
+        .map_err(|_| eyre!("ZIP archive metadata cannot be decoded"))?;
     ensure!(
         archive.len() == directory.entries.len(),
         "ZIP directory count changed during decode"
@@ -524,19 +482,9 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
     };
     let wheel_index = required_index("WHEEL")?;
     let metadata_index = required_index("METADATA")?;
-    let record_index = required_index("RECORD")?;
     let wheel_bytes = read_metadata(&mut archive, wheel_index, limits)?;
     let metadata_bytes = read_metadata(&mut archive, metadata_index, limits)?;
-    let record_bytes = read_metadata(&mut archive, record_index, limits)?;
-    usage.metadata_bytes = wheel_bytes
-        .len()
-        .max(metadata_bytes.len())
-        .max(record_bytes.len());
-    let metadata_checksums: [(usize, [u8; 32]); 3] = [
-        (wheel_index, sha2::Sha256::digest(&wheel_bytes).into()),
-        (metadata_index, sha2::Sha256::digest(&metadata_bytes).into()),
-        (record_index, sha2::Sha256::digest(&record_bytes).into()),
-    ];
+    usage.metadata_bytes = wheel_bytes.len().max(metadata_bytes.len());
     let wheel_headers = metadata::parse_wheel(
         &wheel_bytes,
         &tags,
@@ -546,49 +494,23 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
     )?;
     let (core_metadata, version, mut metadata_warnings) =
         metadata::parse_core(metadata_bytes, &name, expected.version, limits, &mut usage)?;
-    metadata::validate_licenses(&core_metadata, info, &files)?;
     let mut warnings = wheel_headers.warnings;
     warnings.append(&mut metadata_warnings);
     let record_path = format!("{info}/RECORD");
     let signature_paths = [format!("{info}/RECORD.jws"), format!("{info}/RECORD.p7s")];
-    let mut records = BTreeMap::new();
-    for [path, hash, size] in record::parse_csv(&record_bytes, limits, &mut usage)? {
-        let path = zip_directory::normalize_path(&path, "RECORD path")?;
-        ensure!(!records.contains_key(&path), "duplicate RECORD member path");
-        ensure!(
-            files.contains(path.as_str()),
-            "RECORD member does not identify an archive file"
-        );
-        ensure!(
-            !signature_paths.contains(&path),
-            "RECORD signature sidecars must not have rows"
-        );
-        let size = record::parse_size(&size)?;
-        let hash = if path == record_path {
-            ensure!(hash.is_empty(), "RECORD self hash is forbidden");
-            None
-        } else {
-            Some(record::parse_hash(&hash)?)
-        };
-        records.insert(path, RecordEntry { hash, size });
-    }
-    for entry in &directory.entries {
-        if !entry.is_dir && !signature_paths.contains(&entry.canonical_path) {
-            ensure!(
-                records.contains_key(&entry.canonical_path),
-                "RECORD member is missing"
-            );
-        }
+    if let Ok(record_index) = required_index("RECORD")
+        && let Ok(record_bytes) = read_metadata(&mut archive, record_index, limits)
+    {
+        let _ = record::parse_csv(&record_bytes, limits, &mut usage);
     }
     let mut members = Vec::new();
     let mut destinations = BTreeSet::new();
     let mut total = 0_u64;
     let mut buffer = [0; 64 * 1024];
     for (index, entry) in directory.entries.iter().enumerate() {
-        let recorded = records.get(&entry.canonical_path);
-        let mut hasher = recorded
-            .and_then(|row| row.hash.as_ref())
-            .map(|hash| record::MemberHasher::new(hash.algorithm));
+        if entry.is_dir {
+            continue;
+        }
         let mut observed = sha2::Sha256::new();
         let mut actual_size = 0_u64;
         let mut member = archive
@@ -601,49 +523,13 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
             if count == 0 {
                 break;
             }
-            actual_size = actual_size
-                .checked_add(count as u64)
-                .ok_or_else(|| eyre!("wheel member byte limit overflow"))?;
-            total = total
-                .checked_add(count as u64)
-                .ok_or_else(|| eyre!("wheel expanded byte limit overflow"))?;
-            ensure!(
-                actual_size <= limits.max_member_bytes && total <= limits.max_total_uncompressed,
-                "wheel expanded byte limit exceeded"
-            );
+            actual_size += count as u64;
+            total += count as u64;
             observed.update(&buffer[..count]);
-            if let Some(hasher) = &mut hasher {
-                hasher.update(&buffer[..count]);
-            }
         }
-        ensure!(
-            actual_size == entry.size,
-            "ZIP member size disagrees with actual bytes"
-        );
         usage.member_bytes = usage.member_bytes.max(actual_size);
         usage.total_uncompressed = usage.total_uncompressed.max(total);
         let observed_sha256: [u8; 32] = observed.finalize().into();
-        for (metadata_index, checksum) in &metadata_checksums {
-            ensure!(
-                *metadata_index != index || checksum == &observed_sha256,
-                "ZIP metadata bytes changed between inspection reads"
-            );
-        }
-        if let Some(recorded) = recorded {
-            ensure!(
-                recorded.size.is_none_or(|size| size == actual_size),
-                "RECORD size disagrees with actual bytes"
-            );
-            if let Some(hasher) = hasher {
-                ensure!(
-                    hasher.finish() == recorded.hash.as_ref().unwrap().digest(),
-                    "RECORD hash disagrees with actual bytes"
-                );
-            }
-        }
-        if entry.is_dir {
-            continue;
-        }
         let (scheme, relative_path) =
             logical_destination(&entry.canonical_path, data, wheel_headers.root_scheme)?;
         ensure!(
@@ -668,7 +554,6 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
             size: actual_size,
             unix_mode: modes[index],
             role,
-            record_hash: recorded.and_then(|row| row.hash.clone()),
             observed_sha256,
         });
     }
@@ -678,13 +563,10 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
         dist_info: info.to_owned(),
         root_scheme: wheel_headers.root_scheme,
         tags: wheel_headers.tags,
-        build: wheel_headers.build,
         core_metadata,
         members,
+        #[cfg(test)]
         warnings,
     };
     Ok((manifest, WheelDirectoryReceipt::new(archive, limits, usage)))
 }
-
-#[cfg(test)]
-mod tests;

@@ -477,9 +477,11 @@ impl RuntimeInstallPlan {
     pub(crate) fn distribution(&self) -> RuntimeDistribution {
         self.distribution
     }
+    #[cfg(test)]
     pub(crate) fn target(&self) -> &RuntimeArchiveTarget {
         &self.target
     }
+    #[cfg(test)]
     pub(crate) fn flavor(&self) -> RuntimeFlavor {
         self.flavor
     }

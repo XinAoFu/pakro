@@ -21,9 +21,11 @@ impl CheckedFreshWheel<'_> {
     pub(crate) fn wheel(&self) -> &FreshWheelCandidate<'_> {
         &self.wheel
     }
+    #[cfg(test)]
     pub(crate) fn evidence(&self) -> CoreMetadataEvidence {
         self.evidence
     }
+    #[cfg(test)]
     pub(crate) fn recheck(&self) -> FreshSidecarResult<()> {
         self.wheel.recheck().map_err(|_| FreshSidecarError::Revoked)
     }
@@ -344,42 +346,25 @@ mod tests;
 pub(in crate::packages::python_resolution::source) struct RetainedFreshWheel<'lock> {
     slot: FreshFileSlot<'lock>,
     pin: ContentPin,
-    identity: RegistryFileIdentity,
-    facts: PythonDependencyMetadataFacts,
-    evidence: CoreMetadataEvidence,
 }
 impl<'lock> CheckedFreshWheel<'lock> {
     pub(in crate::packages::python_resolution::source) fn into_build_evidence(
         self,
     ) -> (InspectedWheelArchive, RetainedFreshWheel<'lock>) {
-        let CheckedFreshWheel { wheel, evidence } = self;
+        let CheckedFreshWheel { wheel, evidence: _ } = self;
         let FreshWheelCandidate {
             slot,
             pin,
-            identity,
+            identity: _,
             archive,
-            facts,
+            facts: _,
         } = wheel;
-        (
-            archive,
-            RetainedFreshWheel {
-                slot,
-                pin,
-                identity,
-                facts,
-                evidence,
-            },
-        )
+        (archive, RetainedFreshWheel { slot, pin })
     }
 }
 impl RetainedFreshWheel<'_> {
     pub(in crate::packages::python_resolution::source) fn pin(&self) -> &ContentPin {
         &self.pin
-    }
-    pub(in crate::packages::python_resolution::source) fn facts(
-        &self,
-    ) -> &PythonDependencyMetadataFacts {
-        &self.facts
     }
     pub(in crate::packages::python_resolution::source) fn recheck_for(
         &self,

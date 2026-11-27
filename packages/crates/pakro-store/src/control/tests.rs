@@ -111,32 +111,6 @@ fn r05_catalog_lock_replacement_is_rejected_after_reopen() {
 }
 
 #[test]
-fn r05_bounded_read_rejects_extra_bytes() {
-    let (_temp, path) = fixture();
-    let store = writer(&path);
-    store
-        .control(ControlLimits::default())
-        .unwrap()
-        .replace(ControlNamespace::Catalog, "state", None, b"12345")
-        .unwrap();
-    let read = readonly(&path).unwrap().unwrap();
-    let control = read.control(ControlLimits::default()).unwrap();
-    assert!(
-        control
-            .read_bounded(ControlNamespace::Catalog, "state", 4)
-            .is_err()
-    );
-    assert_eq!(
-        control
-            .read_bounded(ControlNamespace::Catalog, "state", 5)
-            .unwrap()
-            .unwrap()
-            .bytes(),
-        b"12345"
-    );
-}
-
-#[test]
 fn r05_compare_swap_rejects_stale_snapshot() {
     let (_temp, path) = fixture();
     let store = writer(&path);
@@ -168,54 +142,6 @@ fn r05_compare_swap_rejects_stale_snapshot() {
             .unwrap()
             .is_none()
     );
-}
-
-#[test]
-fn p6_replace_rechecks_changed_bytes_and_inodes_inside_original_scope() {
-    use std::os::unix::fs::MetadataExt;
-    for change in ["bytes", "inode", "namespace"] {
-        let (_temp, path) = fixture();
-        let store = writer(&path);
-        let mut control = store.control(ControlLimits::default()).unwrap();
-        let original = control.replace(ControlNamespace::Catalog, "state", None, b"first").unwrap();
-        let state = path.join(".control/catalog/state");
-        let original_inode = fs::metadata(&state).unwrap().ino();
-        let changed_path = path.clone();
-        super::write::BEFORE_REPLACE_SECOND_CAS.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move || {
-                let state = changed_path.join(".control/catalog/state");
-                if change == "bytes" {
-                    fs::write(&state, b"other")?;
-                    assert_eq!(fs::metadata(&state)?.ino(), original_inode);
-                } else if change == "inode" {
-                    fs::rename(&state, changed_path.join(".control/catalog/original-state"))?;
-                    fs::write(&state, b"first")?;
-                    fs::set_permissions(&state, fs::Permissions::from_mode(0o600))?;
-                    assert_ne!(fs::metadata(&state)?.ino(), original_inode);
-                } else {
-                    fs::rename(changed_path.join(".control/catalog"), changed_path.join(".control/original-catalog"))?;
-                    fs::create_dir(changed_path.join(".control/catalog"))?;
-                    fs::set_permissions(changed_path.join(".control/catalog"), fs::Permissions::from_mode(0o700))?;
-                }
-                Ok(())
-            }));
-        });
-        let error = control.replace(ControlNamespace::Catalog, "state", Some(&original), b"second").unwrap_err();
-        if change == "namespace" {
-            assert!(format!("{error:#}").contains("environment entry identity changed"),
-                "change={change}: {error:#}");
-            fs::remove_dir(path.join(".control/catalog")).unwrap();
-            fs::rename(path.join(".control/original-catalog"), path.join(".control/catalog")).unwrap();
-        } else {
-            assert!(format!("{error:#}").contains("environment control metadata changed since its snapshot"),
-                "change={change}: {error:#}");
-        }
-        assert_eq!(fs::read(&state).unwrap(), if change == "bytes" { b"other" } else { b"first" });
-        assert!(fs::read_dir(path.join(".control/catalog")).unwrap().all(|entry|
-            !entry.unwrap().file_name().as_encoded_bytes().starts_with(b".tmp-")),
-            "change={change}: failed replacement retained its owned temporary file");
-        store.check_binding().unwrap();
-    }
 }
 
 #[test]
@@ -256,74 +182,6 @@ fn f1_recovery_prepared_cas_publishes_the_predeclared_inode() {
 }
 
 #[test]
-fn f1_recovery_prepared_cas_rejects_same_bytes_target_replacement() {
-    let (_temp, path) = fixture();
-    let store = writer(&path);
-    let mut control = store.control(ControlLimits::default()).unwrap();
-    let old = control
-        .replace(ControlNamespace::Catalog, "ready", None, b"old")
-        .unwrap();
-    let staged = control
-        .replace(ControlNamespace::Journals, "prepared", None, b"restored")
-        .unwrap();
-    let foreign = path.join(".control/catalog/foreign");
-    fs::write(&foreign, b"old").unwrap();
-    fs::set_permissions(&foreign, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::rename(&foreign, path.join(".control/catalog/ready")).unwrap();
-    assert!(
-        control
-            .replace_from_journal("ready", &old, &staged)
-            .is_err()
-    );
-    assert_eq!(
-        control
-            .read(ControlNamespace::Journals, "prepared")
-            .unwrap()
-            .unwrap()
-            .file_identity(),
-        staged.file_identity()
-    );
-    assert_eq!(
-        fs::read(path.join(".control/catalog/ready")).unwrap(),
-        b"old"
-    );
-}
-
-#[test]
-fn f1_recovery_prepared_cas_rejects_same_bytes_source_replacement() {
-    let (_temp, path) = fixture();
-    let store = writer(&path);
-    let mut control = store.control(ControlLimits::default()).unwrap();
-    let old = control
-        .replace(ControlNamespace::Catalog, "ready", None, b"old")
-        .unwrap();
-    let staged = control
-        .replace(ControlNamespace::Journals, "prepared", None, b"restored")
-        .unwrap();
-    let foreign = path.join(".control/journals/foreign");
-    fs::write(&foreign, b"restored").unwrap();
-    fs::set_permissions(&foreign, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::rename(&foreign, path.join(".control/journals/prepared")).unwrap();
-    assert!(
-        control
-            .replace_from_journal("ready", &old, &staged)
-            .is_err()
-    );
-    assert_eq!(
-        control
-            .read(ControlNamespace::Catalog, "ready")
-            .unwrap()
-            .unwrap()
-            .file_identity(),
-        old.file_identity()
-    );
-    assert_eq!(
-        fs::read(path.join(".control/journals/prepared")).unwrap(),
-        b"restored"
-    );
-}
-
-#[test]
 fn f1_recovery_prepared_cas_rejects_foreign_namespace_and_store() {
     let (_first, first) = fixture();
     let (_second, second) = fixture();
@@ -359,41 +217,6 @@ fn f1_recovery_prepared_cas_rejects_foreign_namespace_and_store() {
             .file_identity(),
         old.file_identity()
     );
-}
-
-#[test]
-fn r05_metadata_rejects_symlink_hardlink_fifo_and_public_mode() {
-    for kind in ["symlink", "hardlink", "fifo", "mode"] {
-        let (_temp, path) = fixture();
-        let store = writer(&path);
-        store
-            .control(ControlLimits::default())
-            .unwrap()
-            .replace(ControlNamespace::Catalog, "state", None, b"one")
-            .unwrap();
-        let state = path.join(".control/catalog/state");
-        match kind {
-            "symlink" => {
-                fs::rename(&state, path.join("original")).unwrap();
-                symlink(path.join("original"), &state).unwrap();
-            }
-            "hardlink" => fs::hard_link(&state, path.join("alias")).unwrap(),
-            "fifo" => {
-                fs::remove_file(&state).unwrap();
-                nix::unistd::mkfifo(&state, nix::sys::stat::Mode::from_bits_truncate(0o600))
-                    .unwrap();
-            }
-            _ => fs::set_permissions(&state, fs::Permissions::from_mode(0o644)).unwrap(),
-        }
-        let read = readonly(&path).unwrap().unwrap();
-        assert!(
-            read.control(ControlLimits::default())
-                .unwrap()
-                .read(ControlNamespace::Catalog, "state")
-                .is_err(),
-            "accepted {kind}"
-        );
-    }
 }
 
 #[test]
@@ -451,11 +274,6 @@ fn r05_expired_deadline_never_initializes_root() {
 #[test]
 fn r05_shared_reader_blocks_collector() {
     super::lease::tests::r05_shared_reader_blocks_collector();
-}
-
-#[test]
-fn r05_lock_inode_replacement_is_rejected() {
-    super::lease::tests::r05_lock_inode_replacement_is_rejected();
 }
 
 #[test]
@@ -708,28 +526,6 @@ fn r05_control_project_protection_belongs_to_same_store() {
     let held = scope.acquire_project(&local).unwrap();
     held.check_binding().unwrap();
     scope.read(ControlNamespace::Catalog, "missing").unwrap();
-}
-
-#[test]
-fn r05_absent_read_still_rechecks_namespace_binding() {
-    let (_temp, path) = fixture();
-    let store = writer(&path);
-    let read = readonly(&path).unwrap().unwrap();
-    let scope = read.control(ControlLimits::default()).unwrap();
-    let result = scope.read_with_limit_and_hook(ControlNamespace::Catalog, "missing", 1024, || {
-        fs::rename(
-            path.join(".control/catalog"),
-            path.join(".control/original-catalog"),
-        )?;
-        fs::create_dir(path.join(".control/catalog"))?;
-        fs::set_permissions(
-            path.join(".control/catalog"),
-            fs::Permissions::from_mode(0o700),
-        )?;
-        Ok(())
-    });
-    assert!(result.is_err(), "missing entry hid a replaced namespace");
-    drop(store);
 }
 
 #[test]

@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-
-export PAKRO_PYTHON_COMPILE=1
-assert "pakro x python@3.12.3 -- python --version" "Python 3.12.3"

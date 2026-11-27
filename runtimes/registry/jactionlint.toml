@@ -1,5 +1,0 @@
-backends = ["github:jdx/jactionlint"]
-bins = ["jactionlint"]
-description = "Static checker for GitHub Actions workflow files, an actively maintained fork of actionlint"
-test = { cmd = "jactionlint --version", expected = "{{version}}" }
-version_order = "semver"

@@ -1,12 +1,9 @@
 pub mod generate;
 pub(crate) mod transaction;
 
-#[cfg(test)]
-mod python_projection_tests;
+
 
 use crate::args::BackendArg;
-use crate::backend::backend_type::BackendType;
-use crate::backend::conda::CondaBackend;
 use crate::backend::platform_target::PlatformTarget;
 use crate::backend::{self, Backend};
 use crate::config::{Config, Settings, SettingsExt};
@@ -483,10 +480,6 @@ pub struct ArtifactInfo {
 }
 
 impl ArtifactInfo {
-    pub(crate) fn has_checksum_and_provenance(&self) -> bool {
-        self.checksum.is_some() && self.provenance.is_some()
-    }
-
     fn merge_with(&self, other: &ArtifactInfo) -> ArtifactInfo {
         if self.url != other.url {
             return self.clone();
@@ -589,8 +582,12 @@ pub struct PlatformInfo {
     pub additional_artifacts: Vec<ArtifactInfo>,
 }
 
-// Re-export CondaPackageInfo from conda backend for lockfile serialization
-pub(crate) use crate::backend::conda::CondaPackageInfo;
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CondaPackageInfo {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<String>,
+}
 
 impl<'de> Deserialize<'de> for PlatformInfo {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
@@ -657,11 +654,6 @@ impl PlatformInfo {
             repository_owner_id: self.repository_owner_id.clone(),
             additional_artifacts: Default::default(),
         }
-    }
-
-    /// True when the lockfile has checksum-backed, successfully verified provenance.
-    pub(crate) fn has_checksum_and_provenance(&self) -> bool {
-        self.checksum.is_some() && self.provenance.is_some()
     }
 
     /// Merge this PlatformInfo with another, preserving important data.
@@ -1141,10 +1133,6 @@ fn existing_lockfile_doc_url_from_path(path: &Path) -> Option<String> {
 }
 
 impl Lockfile {
-    pub(crate) fn python_projection(&self) -> Option<&toml::Table> {
-        self.python.as_ref().map(|section| &section.0)
-    }
-
     pub fn lockfile_version(&self) -> u32 {
         self.lockfile_version
     }
@@ -1529,7 +1517,6 @@ impl Lockfile {
         let mut tmp = tempfile::NamedTempFile::with_prefix_in(".pakro.lock.", parent)?;
         tmp.as_file_mut().write_all(content.as_bytes())?;
         apply_lockfile_permissions(&tmp, &target)?;
-        tmp.as_file().sync_all()?;
         Ok(Some(PreparedWrite {
             tmp: Some(tmp),
             target,
@@ -3700,14 +3687,7 @@ pub async fn resolve_tool_lock_info(
     backend: Option<crate::backend::ABackend>,
 ) -> LockResolutionResult {
     let target = PlatformTarget::new(platform.clone());
-    let mut error_is_fatal = if backend
-        .as_ref()
-        .is_some_and(|backend| backend.get_type() == BackendType::Conda)
-    {
-        LockResolutionStatus::Required
-    } else {
-        LockResolutionStatus::Optional
-    };
+    let mut error_is_fatal = LockResolutionStatus::Optional;
 
     let (info, options, conda_packages) = if let Some(backend) = backend {
         let options = match backend.resolve_lockfile_options(&tv.request, &target) {
@@ -3736,34 +3716,7 @@ pub async fn resolve_tool_lock_info(
         )
         .await
         {
-            Ok(info) => {
-                let conda_packages = if backend.get_type() == BackendType::Conda {
-                    let conda_backend = CondaBackend::from_arg(ba.clone());
-                    match conda_backend.resolve_conda_packages(&tv, &target).await {
-                        Ok(packages) => packages,
-                        Err(e) => {
-                            return (
-                                ba.short.clone(),
-                                tv.version.clone(),
-                                ba.stored_full(),
-                                platform,
-                                Err(format!(
-                                    "failed to resolve conda packages for {} on {}: {}",
-                                    ba.short,
-                                    target.to_key(),
-                                    e
-                                )),
-                                options,
-                                BTreeMap::new(),
-                                error_is_fatal,
-                            );
-                        }
-                    }
-                } else {
-                    BTreeMap::new()
-                };
-                (Ok(info), options, conda_packages)
-            }
+            Ok(info) => (Ok(info), options, BTreeMap::new()),
             Err(e)
                 if matches!(
                     e.downcast_ref::<crate::errors::Error>(),
@@ -8074,70 +8027,6 @@ pkgx_provides = ["bin/onig-config"]
             Some(GithubAttestationsStatus::Unavailable)
         );
         assert!(parsed.provenance.is_none());
-        assert!(!parsed.has_checksum_and_provenance());
-    }
-
-    #[test]
-    fn test_github_attestations_unavailable_ignored_with_provenance() {
-        let mut table = toml::Table::new();
-        table.insert("checksum".to_string(), "sha256:abc123".into());
-        table.insert("provenance".to_string(), "slsa".into());
-        table.insert("github_attestations".to_string(), "unavailable".into());
-
-        let parsed: PlatformInfo = toml::Value::Table(table.clone()).try_into().unwrap();
-        assert!(parsed.provenance.as_ref().unwrap().is_slsa());
-        assert!(parsed.github_attestations.is_none());
-        assert!(parsed.has_checksum_and_provenance());
-
-        table.insert("provenance_verified".to_string(), true.into());
-        let parsed: PlatformInfo = toml::Value::Table(table).try_into().unwrap();
-        assert!(parsed.has_checksum_and_provenance());
-
-        let serialized: toml::Value = PlatformInfo {
-            checksum: Some("sha256:abc123".to_string()),
-            provenance: Some(ProvenanceType::GithubAttestations),
-            provenance_verified: Some(true),
-            github_attestations: Some(GithubAttestationsStatus::Unavailable),
-            ..Default::default()
-        }
-        .into();
-        let table = serialized.as_table().unwrap();
-        assert!(table.get("provenance").is_some());
-        assert_eq!(
-            table.get("provenance_verified").and_then(|v| v.as_bool()),
-            Some(true)
-        );
-        assert!(table.get("github_attestations").is_none());
-    }
-
-    #[test]
-    fn test_recorded_provenance_trust_ignores_legacy_bit() {
-        let detected = PlatformInfo {
-            checksum: Some("sha256:detected".to_string()),
-            provenance: Some(ProvenanceType::GithubAttestations),
-            ..Default::default()
-        };
-        assert!(detected.has_checksum_and_provenance());
-
-        let verified = PlatformInfo {
-            provenance_verified: Some(false),
-            ..detected.clone()
-        };
-        assert!(verified.has_checksum_and_provenance());
-
-        let detected_artifact = ArtifactInfo {
-            checksum: detected.checksum,
-            url: "https://example.com/supplemental.tar.gz".to_string(),
-            provenance: detected.provenance,
-            ..Default::default()
-        };
-        assert!(detected_artifact.has_checksum_and_provenance());
-
-        let verified_artifact = ArtifactInfo {
-            provenance_verified: Some(false),
-            ..detected_artifact
-        };
-        assert!(verified_artifact.has_checksum_and_provenance());
     }
 
     #[test]

@@ -23,6 +23,7 @@ impl PlatformTarget {
         &self.platform.arch
     }
 
+    #[cfg(test)]
     pub(crate) fn qualifier(&self) -> Option<&str> {
         self.platform.qualifier.as_deref()
     }

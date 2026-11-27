@@ -193,24 +193,6 @@ impl ToolRequest {
         })
     }
 
-    /// Construct an unvalidated version request for tests that exercise paths
-    /// derived from otherwise-invalid version strings.
-    #[cfg(test)]
-    pub(crate) fn new_version_for_test(
-        backend: Arc<BackendArg>,
-        version: &str,
-        source: ToolSource,
-    ) -> Self {
-        let options = backend.resolve_opts_with_config_and_request(None, None);
-        Self::Version {
-            backend,
-            version: version.to_string(),
-            options,
-            source,
-            lockfile_scope: LockfileScope::Default,
-        }
-    }
-
     pub fn set_source(&mut self, source: ToolSource) -> Self {
         match self {
             Self::Version { source: s, .. }
@@ -303,14 +285,6 @@ impl ToolRequest {
             LockfileScope::Default => Some(self.source()),
             LockfileScope::Source(source) => Some(source),
             LockfileScope::NoOwner => None,
-        }
-    }
-
-    /// Read dependency tables from the same owner as the runtime pin.
-    pub(crate) fn read_lockfile(&self, config: &Config) -> Result<lockfile::Lockfile> {
-        match self.lockfile_source() {
-            Some(source) => lockfile::read_lockfile_for_tool_source(config, source),
-            None => Ok(lockfile::Lockfile::default()),
         }
     }
 

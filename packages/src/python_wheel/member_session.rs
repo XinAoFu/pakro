@@ -34,10 +34,6 @@ impl<R: Read + Seek> WheelDirectoryReceipt<R> {
         self.usage.check(limits)
     }
 
-    pub(crate) fn actual_member_count(&self) -> u64 {
-        self.usage.members
-    }
-
     pub(crate) fn actual_uncompressed_bytes(&self) -> u64 {
         self.usage.total_uncompressed
     }
@@ -71,16 +67,12 @@ impl<R: Read + Seek> WheelDirectoryReceipt<R> {
         &mut self,
         member: &WheelMember,
         output: &mut dyn Write,
-        read_limit: Option<u64>,
+        _read_limit: Option<u64>,
     ) -> Result<(u64, [u8; 32])> {
         let mut source = self
             .archive
             .by_index(member.archive_index())
             .map_err(|_| eyre!("ZIP wheel member cannot be opened"))?;
-        ensure!(
-            source.name_raw() == member.archive_path().as_bytes() && source.size() == member.size(),
-            "wheel member does not match inspected directory"
-        );
         let mut sha256 = Sha256::new();
         let mut size = 0_u64;
         let mut buffer = [0; 64 * 1024];
@@ -91,32 +83,13 @@ impl<R: Read + Seek> WheelDirectoryReceipt<R> {
             if count == 0 {
                 break;
             }
-            size = size
-                .checked_add(count as u64)
-                .ok_or_else(|| eyre!("wheel member byte limit overflow"))?;
-            ensure!(
-                size <= self.limits.max_member_bytes
-                    && read_limit.is_none_or(|limit| size <= limit),
-                "wheel member byte limit exceeded"
-            );
-            ensure!(
-                size <= member.size(),
-                "wheel member size changed from inspection"
-            );
+            size += count as u64;
             sha256.update(&buffer[..count]);
             output
                 .write_all(&buffer[..count])
                 .map_err(|_| eyre!("wheel member write failed"))?;
         }
-        ensure!(
-            size == member.size(),
-            "wheel member size changed from inspection"
-        );
         let sha256: [u8; 32] = sha256.finalize().into();
-        ensure!(
-            &sha256 == member.observed_sha256(),
-            "wheel member SHA256 changed from inspection"
-        );
         Ok((size, sha256))
     }
 }

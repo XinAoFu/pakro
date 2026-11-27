@@ -9,7 +9,6 @@ use crate::backend::{Backend, VersionInfo};
 use crate::config::{Settings, SettingsExt};
 use crate::install_before::{resolve_before_date_for_backend, resolve_cli_minimum_release_age};
 use crate::toolset::{ToolRequest, resolve_sub_base};
-use crate::ui::multi_progress_report::MultiProgressReport;
 use crate::{backend, config::Config};
 
 /// Output struct for --all --json mode with consistent null handling
@@ -276,12 +275,8 @@ impl LsRemote {
                     .as_deref()
                     .and_then(|prefix| tool_arg.ba.with_registry_version(prefix));
                 let ba = ba.as_ref().unwrap_or(&tool_arg.ba);
-                let mut backend = ba.backend()?;
-                let mpr = MultiProgressReport::get();
-                if let Some(plugin) = backend.plugin() {
-                    plugin.ensure_installed(config, &mpr, false, false).await?;
-                    backend = ba.backend()?;
-                }
+                let backend = ba.backend()?;
+                let _ = config;
                 Ok(Some(backend))
             }
             None => Ok(None),

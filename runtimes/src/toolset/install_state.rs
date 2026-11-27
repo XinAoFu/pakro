@@ -1,7 +1,6 @@
 use crate::args::BackendArg;
 use crate::backend::backend_type::BackendType;
 use crate::file::display_path;
-use crate::git::Git;
 use crate::lock_file::LockFile;
 use crate::plugins::PluginType;
 use crate::toolset::{EPHEMERAL_OPT_KEYS, parse_tool_options};
@@ -196,7 +195,6 @@ fn write_tool_manifest_bytes(path: &Path, body: &[u8]) -> Result<std::fs::Permis
     }
     temporary.write_all(body)?;
     temporary.flush()?;
-    temporary.as_file().sync_all()?;
     let permissions = temporary.as_file().metadata()?.permissions();
     temporary.persist(path).map_err(|error| error.error)?;
     Ok(permissions)
@@ -284,21 +282,8 @@ fn load_plugins_with_cleanup(remove_banned: bool) -> MutexResult<InstallStatePlu
     {
         return Ok(plugins);
     }
-    let dirs = file::dir_subdirs(&dirs::PLUGINS)?;
-    let plugins: InstallStatePlugins = dirs
-        .into_iter()
-        .filter_map(|d| {
-            time!("init_plugins {d}");
-            let path = dirs::PLUGINS.join(&d);
-            if remove_banned && is_banned_plugin(&path) {
-                info!("removing banned plugin {d}");
-                let _ = file::remove_all(&path);
-                None
-            } else {
-                PluginType::from_plugin_path(&path).map(|plugin_type| (d, plugin_type))
-            }
-        })
-        .collect();
+    let plugins: InstallStatePlugins = BTreeMap::new();
+    let _ = remove_banned;
     let plugins = Arc::new(plugins);
     *INSTALL_STATE_PLUGINS
         .lock()
@@ -829,16 +814,6 @@ pub(crate) fn try_list_plugins() -> Option<Arc<BTreeMap<String, PluginType>>> {
         .cloned()
 }
 
-fn is_banned_plugin(path: &Path) -> bool {
-    if path.ends_with("gradle") {
-        let repo = Git::new(path);
-        if let Some(url) = repo.get_remote_url() {
-            return url == "https://github.com/rfrancis/asdf-gradle.git";
-        }
-    }
-    false
-}
-
 /// Run `f` against one tool's state without cloning it.
 ///
 /// The state lives behind a mutex, so a caller that only needs one field would
@@ -1035,36 +1010,6 @@ pub(crate) fn add_tool_version(ba: &BackendArg, install_path: &Path, version: &s
         Some(tool) => update(tool),
         None => *entry = Some(new_tool()),
     }
-}
-
-pub(crate) async fn add_plugin(short: &str, plugin_type: PluginType) -> Result<()> {
-    let mut plugins = init_plugins().await?.deref().clone();
-    plugins.insert(short.to_string(), plugin_type);
-    *INSTALL_STATE_PLUGINS
-        .lock()
-        .expect("INSTALL_STATE_PLUGINS lock failed") = Some(Arc::new(plugins));
-    // A plugin can supply this tool's identity, so state captured before the
-    // plugin existed is stale. get_tool serves a completed full scan ahead of
-    // the per-tool memo, so both layers have to learn about it.
-    if let Some(memo) = INSTALL_STATE_TOOL_MEMO
-        .lock()
-        .expect("INSTALL_STATE_TOOL_MEMO lock failed")
-        .as_mut()
-    {
-        memo.remove(short);
-    }
-    let mut tools = INSTALL_STATE_TOOLS
-        .lock()
-        .expect("INSTALL_STATE_TOOLS lock failed");
-    if let Some(existing) = tools.as_ref() {
-        let mut next = existing.deref().clone();
-        merge_plugin_tools(
-            &mut next,
-            &BTreeMap::from([(short.to_string(), plugin_type)]),
-        );
-        *tools = Some(Arc::new(next));
-    }
-    Ok(())
 }
 
 /// Writes backend metadata to the consolidated manifest file.

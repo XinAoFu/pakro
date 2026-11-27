@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::*;
 use pakro_index::python_source::{
     AuthScopeKey, CredentialRef, TransportRulesFingerprint, transport_rules_fingerprint,

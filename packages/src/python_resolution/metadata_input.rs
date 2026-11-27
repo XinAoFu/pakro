@@ -50,7 +50,7 @@ pub(crate) enum PythonCompatibility {
 pub(crate) enum DependencyConstraint {
     Version(String),
     /// Still needs the actual URL/Git/path adapter; never an empty range.
-    SourceReference(String),
+    SourceReference(#[allow(dead_code)] String),
 }
 impl std::fmt::Debug for DependencyConstraint {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -65,6 +65,7 @@ pub(crate) struct DependencyInput {
     pub constraint: DependencyConstraint,
     pub requested_extras: Vec<String>,
     pub condition: Option<MarkerExtraTruth>,
+    #[allow(dead_code)]
     pub original_declaration: String,
 }
 impl std::fmt::Debug for DependencyInput {

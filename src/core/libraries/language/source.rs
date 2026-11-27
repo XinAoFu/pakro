@@ -9,10 +9,10 @@ use pakro_index::artifact::SourceArtifact;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod output;
-pub(super) use output::{configuration_file, portable_output_digest};
+pub(super) use output::portable_output_digest;
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -131,6 +131,7 @@ pub(crate) struct SourcePythonBuildRecord {
 }
 
 impl SourcePythonBuildInput {
+    #[cfg(test)]
     pub(crate) fn new(version: &str, source: SourceArtifact, target: RuntimeArchiveTarget,
         toolchain: NativeToolchainRecord, expected_output: Option<[u8; 32]>) -> Result<Self> {
         Self::with_recipe(version, source, target, toolchain, expected_output, SOURCE_RECIPE)

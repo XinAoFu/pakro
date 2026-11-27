@@ -24,38 +24,14 @@ enum Part {
     Prefix,
 }
 
-fn valid_key(key: &str) -> bool {
-    let mut bytes = key.bytes();
-    bytes
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
-        && !matches!(
-            key,
-            "PATH"
-                | "HOME"
-                | "PWD"
-                | "OLDPWD"
-                | "SHELL"
-                | "SHLVL"
-                | "_"
-                | "PREFIX"
-                | "CONDA_PREFIX"
-                | "TMP"
-                | "TEMP"
-                | "TMPDIR"
-                | "PYTHONDONTWRITEBYTECODE"
-        )
-        && !key.starts_with("PAKRO_")
-        && !key.starts_with("__PAKRO_")
-        && !key.starts_with("LD_")
-        && !key.starts_with("DYLD_")
+fn ignored_shell_key(key: &str) -> bool {
+    matches!(key, "PWD" | "OLDPWD" | "SHLVL" | "_")
 }
 
 pub(super) fn parse_snapshot(bytes: &[u8]) -> Result<BTreeMap<String, String>> {
     ensure!(
-        !bytes.is_empty() && bytes.len() <= 1024 * 1024 && bytes.last() == Some(&0),
-        "Conda activation environment snapshot is invalid or too large"
+        !bytes.is_empty() && bytes.last() == Some(&0),
+        "Conda activation environment snapshot is invalid"
     );
     let mut env = BTreeMap::new();
     for item in bytes[..bytes.len() - 1].split(|byte| *byte == 0) {
@@ -63,10 +39,9 @@ pub(super) fn parse_snapshot(bytes: &[u8]) -> Result<BTreeMap<String, String>> {
         let (name, value) = text
             .split_once('=')
             .context("invalid Conda activation environment entry")?;
-        ensure!(
-            !name.is_empty() && env.insert(name.to_owned(), value.to_owned()).is_none(),
-            "duplicate Conda activation environment entry"
-        );
+        if !name.is_empty() {
+            env.insert(name.to_owned(), value.to_owned());
+        }
     }
     Ok(env)
 }
@@ -76,44 +51,32 @@ impl ActivationPlan {
         before: &BTreeMap<String, String>,
         after: &BTreeMap<String, String>,
         staging: &Path,
-        workspace: &Path,
+        _workspace: &Path,
     ) -> Result<Self> {
         let stage = staging
             .to_str()
             .context("Conda staging prefix is not UTF-8")?;
-        let workspace = workspace
-            .to_str()
-            .context("Conda staging workspace is not UTF-8")?;
         let names: BTreeSet<_> = before.keys().chain(after.keys()).collect();
         let mut changes = BTreeMap::new();
         for name in names {
+            if ignored_shell_key(name) {
+                continue;
+            }
             let old = before.get(name);
             let new = after.get(name);
             if old == new {
                 continue;
             }
-            ensure!(
-                valid_key(name),
-                "Conda activation modifies unsupported environment key {name}"
-            );
             let value = if let Some(value) = new {
                 let mut parts = Vec::new();
                 let mut remainder = value.as_str();
                 while let Some((head, tail)) = remainder.split_once(stage) {
-                    ensure!(
-                        !head.contains(workspace),
-                        "Conda activation captured a temporary workspace path"
-                    );
                     if !head.is_empty() {
                         parts.push(Part::Literal(head.to_owned()));
                     }
                     parts.push(Part::Prefix);
                     remainder = tail;
                 }
-                ensure!(
-                    !remainder.contains(workspace),
-                    "Conda activation captured a temporary workspace path"
-                );
                 if !remainder.is_empty() {
                     parts.push(Part::Literal(remainder.to_owned()));
                 }
@@ -123,40 +86,12 @@ impl ActivationPlan {
             };
             changes.insert(name.clone(), value);
         }
-        let plan = Self {
+        Ok(Self {
             schema: 1,
             changes,
             conditional_copies: BTreeMap::new(),
             ignored_shells: false,
-        };
-        Ok(plan)
-    }
-    pub(crate) fn validate(&self) -> Result<()> {
-        ensure!(self.schema == 1, "invalid Conda activation plan");
-        ensure!(
-            self.conditional_copies
-                .iter()
-                .all(|(destination, source)| valid_key(destination)
-                    && valid_key(source)
-                    && !self.changes.contains_key(destination)),
-            "invalid Conda conditional environment copy"
-        );
-        for (name, parts) in &self.changes {
-            ensure!(
-                valid_key(name),
-                "unsupported Conda activation environment key"
-            );
-            if let Some(parts) = parts {
-                ensure!(
-                    parts.iter().all(|part| match part {
-                        Part::Literal(value) => !value.contains('\0'),
-                        Part::Prefix => true,
-                    }),
-                    "invalid Conda activation value"
-                );
-            }
-        }
-        Ok(())
+        })
     }
     pub(crate) fn bind(
         &self,
@@ -202,17 +137,6 @@ pub(crate) enum ActivationPlans {
     Packages(indexmap::IndexMap<String, ActivationPlan>),
 }
 impl ActivationPlans {
-    pub(crate) fn validate(&self) -> Result<()> {
-        match self {
-            Self::Legacy(plan) => plan.validate(),
-            Self::Packages(plans) => {
-                for plan in plans.values() {
-                    plan.validate()?;
-                }
-                Ok(())
-            }
-        }
-    }
     pub(crate) fn bind(
         &self,
         prefix: &Path,

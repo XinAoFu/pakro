@@ -6,12 +6,7 @@ license = "MIT"
 description = "Environment, directory, and filesystem helpers shared by pakro's crates"
 
 [dependencies]
-age = { version = "0.12", features = ["ssh", "plugin"] }
 aho-corasick = "1"
-axum = { version = "0.8", default-features = false, features = [
-  "http1",
-  "tokio",
-] }
 base64 = "0.23"
 blake3 = "1"
 bytesize = "2"
@@ -32,14 +27,6 @@ filetime = "0.2"
 flate2 = "1"
 fslock = "0.2"
 futures-util = "0.3"
-gix = { version = "<1", default-features = false, features = [
-  "max-performance-safe",
-  "worktree-mutation",
-  "sha1",
-  "sha256",
-  "interrupt",
-  "auto-chain-error",
-] }
 globset = "0.4"
 heck = "0.5"
 hex = "0.4"
@@ -55,16 +42,13 @@ log = "0.4"
 md-5 = "0.11"
 pakro-cache-core = { path = "../pakro-cache-core", version = "0.1", default-features = false }
 pakro-settings = { path = "../pakro-settings", version = "2026" }
-pakro-sigstore = { path = "../pakro-sigstore", version = "0.1", default-features = false }
 netrc-rs = "0.1"
 nodejs-semver = "6"
 nucleo-matcher = "0.3"
 num_cpus = "1"
 once_cell = "1"
-packslip = { version = "1.5", default-features = false }
 path-absolutize = "4"
 petgraph = "0.8"
-pgp = "0.20"
 rand = "0.10"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = [
@@ -125,11 +109,6 @@ zstd = "0.14"
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["dir", "fs", "signal", "term", "user"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4"
-seccompiler = "0.5"
-signal-hook-registry = "1"
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
@@ -151,23 +130,14 @@ mockito = "1"
 insta = { version = "1", features = ["filters", "json"] }
 pretty_assertions = "1"
 
-[build-dependencies]
-cc = "=1.6.0"
-
 [features]
 default = ["native-tls"]
 native-tls = [
-  "gix/blocking-http-transport-reqwest-native-tls",
-  "pakro-sigstore/native-tls",
   "reqwest/native-tls",
 ]
 rustls = [
-  "gix/blocking-http-transport-reqwest-rust-tls",
-  "pakro-sigstore/rustls",
   "reqwest/rustls",
 ]
 rustls-native-roots = [
-  "gix/blocking-http-transport-reqwest-rust-tls",
-  "pakro-sigstore/rustls",
   "reqwest/rustls",
 ]

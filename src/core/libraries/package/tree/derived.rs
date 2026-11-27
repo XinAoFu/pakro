@@ -377,11 +377,5 @@ pub(super) fn prepare(
     Ok(PendingPackageTree {
         prefix,
         manifest: value,
-        proof: PackageTreeProof::Derived {
-            source,
-            language: scope.language().clone(),
-            files,
-            directories,
-        },
     })
 }

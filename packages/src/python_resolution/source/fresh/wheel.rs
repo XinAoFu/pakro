@@ -51,6 +51,7 @@ impl FreshWheelCandidate<'_> {
     pub(crate) fn file_facts(&self) -> &SimpleFile {
         &self.identity.project.project.files()[self.identity.file_index]
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> SourceObservationKey {
         self.identity.source_key
     }

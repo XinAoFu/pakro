@@ -5,7 +5,7 @@ use crate::libraries::language::repository::{LanguageInstallSpec, LanguageReposi
 use crate::plugins::core::python::native::pipeline::RuntimeInstallPlan;
 use pakro_util::cmd::CmdLineRunner;
 use std::{collections::BTreeMap, ffi::OsString, fs, io::Read, os::unix::fs::MetadataExt,
-    process::Output, time::{Duration, Instant}};
+    path::Path, process::Output, time::{Duration, Instant}};
 
 const ARCHIVE: &str = "Python-3.13.16.tar.xz";
 const ARCHIVE_SHA: &str = "f4b1bfb3c79b5bb11b8d228a12504163b4c0dab4d679828d8f5f26b6cb6ab35d";

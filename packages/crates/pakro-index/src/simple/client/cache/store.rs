@@ -98,11 +98,6 @@ impl Store {
             .and_then(|()| file.write_all(body))
             .and_then(|()| file.flush())
             .map_err(|_| SimpleClientError::Io)?;
-        file.as_file()
-            .sync_all()
-            .map_err(|_| SimpleClientError::Io)?;
-        // Atomic rename is the last fallible publication operation. This cache
-        // promises complete entries, not crash-durable environment publication.
         file.persist(self.directory.join(format!("{}.page", key.hex())))
             .map_err(|_| SimpleClientError::Io)?;
         Ok(())

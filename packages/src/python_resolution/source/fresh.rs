@@ -41,15 +41,18 @@ impl FreshPinnedArtifact<'_> {
     pub(crate) fn pin(&self) -> &ContentPin {
         &self.pin
     }
+    #[cfg(test)]
     pub(crate) fn filename(&self) -> &str {
         self.artifact.filename()
     }
+    #[cfg(test)]
     pub(crate) fn digest(&self) -> Digest {
         self.artifact.digest()
     }
     pub(crate) fn size(&self) -> u64 {
         self.artifact.size()
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> SourceObservationKey {
         self.identity.source_key
     }
@@ -177,6 +180,7 @@ fn validate_slot_file(file: &RegistryFileRef, limits: LockModelLimits) -> FreshP
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) async fn acquire_fresh_registry_file<'lock>(
     slot: FreshFileSlot<'lock>,
     selected: SelectedRegistryFile<'_>,

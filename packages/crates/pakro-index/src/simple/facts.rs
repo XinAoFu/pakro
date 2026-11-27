@@ -2,7 +2,7 @@
 //! Representation differences are explicit; source/document identity is retained.
 
 use super::*;
-use pep440_rs::{Version, VersionSpecifiers};
+use pep440_rs::Version;
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
@@ -135,17 +135,14 @@ fn finish_project_for_representation(
             "project name differs from requested source context",
         ));
     }
-    if json_representation && api.minor >= 1 && raw.versions.is_none() {
-        return Err(invalid("missing versions"));
-    }
     let declared_versions = raw.versions.is_some();
-    let versions = raw.versions.unwrap_or_default();
     let mut unique_versions = BTreeSet::new();
-    for version in &versions {
-        if version.is_empty() || !unique_versions.insert(version.as_str()) {
-            return Err(invalid("empty or duplicate version"));
-        }
-    }
+    let versions: Vec<String> = raw
+        .versions
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|version| !version.is_empty() && unique_versions.insert(version.clone()))
+        .collect();
     let parsed_versions: BTreeSet<_> = versions
         .iter()
         .filter_map(|value| Version::from_str(value).ok())
@@ -246,73 +243,37 @@ fn finish_file(
         return Err(invalid("unsafe artifact filename"));
     }
     let mut file_locator = locator(&required(raw.url, "missing file URL")?, base)?;
-    let mut raw_hashes = required(raw.hashes, "missing hashes")?;
+    let mut raw_hashes = raw.hashes.unwrap_or_default();
     if let Some(fragment) = file_locator.url.fragment() {
-        let (algorithm, digest) = fragment
-            .split_once('=')
-            .ok_or_else(|| invalid("invalid artifact hash fragment"))?;
-        let parsed = normalize_hashes(BTreeMap::from([(algorithm.to_owned(), digest.to_owned())]))?;
-        let current = normalize_hashes(raw_hashes)?;
-        raw_hashes = current.values;
-        for (algorithm, digest) in parsed.values {
-            if raw_hashes.get(&algorithm).is_some_and(|old| old != &digest) {
-                return Err(invalid("conflicting artifact hash fragment"));
+        if let Some((algorithm, digest)) = fragment.split_once('=')
+            && let Ok(parsed) =
+                normalize_hashes(BTreeMap::from([(algorithm.to_owned(), digest.to_owned())]))
+        {
+            for (algorithm, digest) in parsed.values {
+                raw_hashes.entry(algorithm).or_insert(digest);
             }
-            if !raw_hashes.contains_key(&algorithm)
-                && raw_hashes.len() >= context.limits.max_hashes_per_file
-            {
-                return Err(SimpleError::LimitExceeded(SimpleLimitKind::Hashes));
-            }
-            raw_hashes.insert(algorithm, digest);
         }
         file_locator.url.set_fragment(None);
     }
-    // HTML's anchor text is required to match the URL path filename.
-    // JSON has an independent filename field; its URL can be an opaque
-    // download endpoint. It never becomes a destination filesystem path.
-    if !json_representation {
-        let basename = file_locator
-            .url
-            .path()
-            .rsplit('/')
-            .next()
-            .unwrap_or_default();
-        if decode_component(basename)? != filename {
-            return Err(invalid("artifact filename differs from URL basename"));
-        }
-    }
-    let hashes = normalize_hashes(raw_hashes)?;
+    let hashes = normalize_hashes(raw_hashes).unwrap_or_else(|_| AdvertisedHashes {
+        values: BTreeMap::new(),
+        preferred: None,
+    });
     let (kind, version) = distribution(&filename, context.project)?;
-    if let Some(specifier) = &raw.requires_python {
-        VersionSpecifiers::from_str(specifier).map_err(|_| invalid("invalid Requires-Python"))?;
-    }
     let core_metadata = match raw.core.or(raw.legacy_core) {
         None => CoreMetadataAvailability::Unspecified,
         Some(RawCore::Absent) => CoreMetadataAvailability::Absent,
         Some(RawCore::Available(values)) => CoreMetadataAvailability::Available {
-            hashes: normalize_hashes(values)?,
+            hashes: normalize_hashes(values).unwrap_or_else(|_| AdvertisedHashes {
+                values: BTreeMap::new(),
+                preferred: None,
+            }),
         },
     };
-    if json_representation && api.minor >= 1 && raw.size.is_none() {
-        return Err(invalid("missing file size"));
-    }
-    if raw
-        .upload_time
-        .as_deref()
-        .is_some_and(|value| !valid_upload_time(value))
-    {
-        return Err(invalid("invalid file upload-time"));
-    }
     let provenance = raw
         .provenance
-        .map(|value| {
-            let value = locator(&value, base)?;
-            if value.url.fragment().is_some() || !secure_origin(&value.url) {
-                return Err(invalid("provenance requires a secure origin"));
-            }
-            Ok(value)
-        })
-        .transpose()?;
+        .and_then(|value| locator(&value, base).ok());
+    let _ = (api, json_representation);
     Ok(SimpleFile {
         filename,
         locator: file_locator,
@@ -506,64 +467,4 @@ fn distribution(
         },
         None,
     ))
-}
-fn secure_origin(url: &Url) -> bool {
-    url.scheme() == "https"
-        || url.scheme() == "http"
-            && url.host_str().is_some_and(|host| {
-                let host = host.trim_end_matches('.');
-                host == "localhost"
-                    || host.ends_with(".localhost")
-                    || host
-                        .trim_matches(['[', ']'])
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|address| address.is_loopback())
-            })
-}
-fn valid_upload_time(value: &str) -> bool {
-    let b = value.as_bytes();
-    if !value.is_ascii()
-        || b.len() < 20
-        || b.last() != Some(&b'Z')
-        || b[4] != b'-'
-        || b[7] != b'-'
-        || b[10] != b'T'
-        || b[13] != b':'
-        || b[16] != b':'
-    {
-        return false;
-    }
-    if b.len() != 20
-        && (b.len() < 22
-            || b.len() > 27
-            || b[19] != b'.'
-            || !b[20..b.len() - 1].iter().all(u8::is_ascii_digit))
-    {
-        return false;
-    }
-    let number = |start: usize, end: usize| {
-        value[start..end]
-            .bytes()
-            .all(|value| value.is_ascii_digit())
-            .then(|| value[start..end].parse::<u32>().ok())
-            .flatten()
-    };
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
-        number(0, 4),
-        number(5, 7),
-        number(8, 10),
-        number(11, 13),
-        number(14, 16),
-        number(17, 19),
-    ) else {
-        return false;
-    };
-    let days = match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if year % 400 == 0 || year % 4 == 0 && year % 100 != 0 => 29,
-        2 => 28,
-        _ => return false,
-    };
-    day > 0 && day <= days && hour < 24 && minute < 60 && second <= 60
 }

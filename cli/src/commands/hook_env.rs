@@ -302,11 +302,6 @@ impl HookEnv {
             hook_env::build_alias_commands(&*shell, &PREV_SESSION.aliases, &new_aliases);
         pakroprint!("{alias_output}")?;
 
-        pakroprint!(
-            "{}",
-            crate::packslip::completions::activate(&config, &ts, &shell.to_string())
-        )?;
-
         hooks::run_all_hooks(&config, &ts, &*shell).await;
         hooks::run_enter_hooks_for_newly_loaded_configs(&config, &ts, &*shell).await;
         hooks::take_output_error()?;
@@ -398,8 +393,7 @@ impl HookEnv {
 
         let (pre, post, post_user) = match &*env::__PAKRO_ORIG_PATH {
             Some(orig_path) if !Settings::get().activate_aggressive => {
-                let orig_path = crate::windows_posix::orig_path_for_windows(orig_path);
-                let orig_paths: Vec<PathBuf> = split_paths(orig_path.as_ref()).collect();
+                let orig_paths: Vec<PathBuf> = split_paths(orig_path).collect();
                 let orig_set: HashSet<_> = orig_paths.iter().collect();
 
                 // Get all pakro-managed paths from the previous session

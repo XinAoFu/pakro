@@ -5,7 +5,6 @@ use crate::args::ToolArg;
 use crate::config::Config;
 use crate::install_before::resolve_cli_minimum_release_age;
 use crate::toolset::{ToolRequest, resolve_sub_base};
-use crate::ui::multi_progress_report::MultiProgressReport;
 
 /// Resolve the latest matching version request for a tool
 ///
@@ -76,11 +75,6 @@ impl Latest {
             .and_then(|prefix| tool.ba.with_registry_version(prefix));
         let ba = ba.as_ref().unwrap_or(&tool.ba);
         let mut backend = ba.backend()?;
-        let mpr = MultiProgressReport::get();
-        if let Some(plugin) = backend.plugin() {
-            plugin.ensure_installed(&config, &mpr, false, false).await?;
-            backend = ba.backend()?;
-        }
         let prefix = match &tool.tvr {
             Some(ToolRequest::Sub {
                 sub, orig_version, ..

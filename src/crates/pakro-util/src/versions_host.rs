@@ -4,7 +4,6 @@ use crate::github::GithubRelease;
 use crate::http;
 use crate::http::HTTP_FETCH;
 use pakro_settings::Settings;
-use pakro_sigstore::Attestation;
 use reqwest::header::{HeaderMap, HeaderValue};
 use std::{
     collections::HashSet,
@@ -38,11 +37,6 @@ pub struct GithubReleasesPage {
     /// More releases exist than the upstream versions service serves; the rest are GitHub's.
     #[serde(default)]
     pub truncated: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct AttestationsResponse {
-    attestations: Vec<Attestation>,
 }
 
 #[derive(Clone, Copy)]
@@ -92,19 +86,6 @@ impl<'a> VersionsHostLogContext<'a> {
             tag: None,
             digest: None,
             page: Some(page),
-            full: None,
-            version: None,
-        }
-    }
-
-    fn github_attestations(repo: &'a str, digest: &'a str) -> Self {
-        Self {
-            endpoint: "github_attestations",
-            tool: None,
-            repo: Some(repo),
-            tag: None,
-            digest: Some(digest),
-            page: None,
             full: None,
             version: None,
         }
@@ -312,40 +293,6 @@ fn pin_listed_releases(
     Ok(())
 }
 
-/// Fetch cached GitHub Artifact Attestation payloads by artifact digest.
-///
-/// The returned bundles are not trusted by virtue of coming from the upstream versions service;
-/// callers still verify them cryptographically against the downloaded artifact.
-pub async fn github_attestations(
-    repo: &str,
-    digest: &str,
-) -> eyre::Result<Option<Vec<Attestation>>> {
-    if !enabled_for_github_repo(repo) {
-        return Ok(None);
-    }
-
-    let Some((owner, repo_name)) = split_github_repo(repo) else {
-        return Ok(None);
-    };
-    let url = format!(
-        "https://mise-versions.jdx.dev/api/github/repos/{}/{}/attestations/{}",
-        encode_path_segment(owner),
-        encode_path_segment(repo_name),
-        encode_digest_path_segment(digest)
-    );
-
-    let ctx = VersionsHostLogContext::github_attestations(repo, digest);
-    let response: Option<AttestationsResponse> = fetch_optional_json(&url, ctx).await?;
-    if let Some(response) = &response {
-        log_versions_host_trace(
-            ctx,
-            "success",
-            &format!("attestations={}", response.attestations.len()),
-        );
-    }
-    Ok(response.map(|r| r.attestations))
-}
-
 async fn fetch_optional_json<T>(
     url: &str,
     ctx: VersionsHostLogContext<'_>,
@@ -515,10 +462,6 @@ fn split_github_repo(repo: &str) -> Option<(&str, &str)> {
 
 fn encode_path_segment(segment: &str) -> String {
     urlencoding::encode(segment).into_owned()
-}
-
-fn encode_digest_path_segment(digest: &str) -> String {
-    encode_path_segment(digest).replace("%3A", ":")
 }
 
 /// Check a mirrored release's asset URLs and pin them to `owner/repo`.
@@ -696,14 +639,6 @@ mod tests {
     #[test]
     fn test_encode_path_segment_encodes_digest() {
         assert_eq!(encode_path_segment("sha256:abc/def"), "sha256%3Aabc%2Fdef");
-    }
-
-    #[test]
-    fn test_encode_digest_path_segment_preserves_algorithm_separator() {
-        assert_eq!(
-            encode_digest_path_segment("sha256:abc/def"),
-            "sha256:abc%2Fdef"
-        );
     }
 
     #[test]
@@ -941,17 +876,6 @@ mod tests {
         assert_eq!(
             versions_host_error_message(302, ""),
             "HTTP status error (302 Found)"
-        );
-    }
-
-    #[test]
-    fn test_attestations_response_requires_attestations_field() {
-        assert!(serde_json::from_str::<AttestationsResponse>("{}").is_err());
-        assert!(
-            serde_json::from_str::<AttestationsResponse>(r#"{"attestations":[]}"#)
-                .unwrap()
-                .attestations
-                .is_empty()
         );
     }
 }

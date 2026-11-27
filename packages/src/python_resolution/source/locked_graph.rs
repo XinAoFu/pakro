@@ -16,23 +16,31 @@ pub(crate) use build_inputs::{
 pub(crate) use target::{FrozenRegistryTarget, FrozenTargetLimits};
 
 use super::registry_depot::conda_metadata::CondaDistribution;
-use super::registry_depot::{MixedRegistryPreparedPlan, RegistryMetadataOwner, RegistryPreparedPlan};
-use super::replay::metadata::{LockedMetadataError, LockedWheelCandidate};
+use super::registry_depot::{MixedRegistryPreparedPlan, RegistryMetadataOwner};
+#[cfg(test)]
+use super::registry_depot::RegistryPreparedPlan;
+use super::replay::metadata::LockedMetadataError;
+#[cfg(test)]
+use super::replay::metadata::LockedWheelCandidate;
 use super::replay::{LockedRegistryArtifact, LockedReplayError};
 use super::*;
 use crate::packages::python_resolution::graph_check::{
     DerivedGraphData, GraphCheckError, GraphCheckLimits, GraphSourceLocation,
 };
 use crate::packages::python_resolution::lock_model::{
-    ContentPin, GroupKey, LockModelLimits, LockedGraph, LockedNode, PinId, RuntimePin,
+    ContentPin, GroupKey, LockModelLimits, LockedGraph, LockedNode, PinId,
 };
+#[cfg(test)]
+use crate::packages::python_resolution::lock_model::RuntimePin;
 use crate::packages::python_resolution::lock_session::BoundPythonLock;
 use crate::packages::python_resolution::root_scopes::OwnedRootMarkerScope;
 use crate::packages::python_wheel::WheelLimits;
 use pakro_index::python_metadata::PythonMetadataLimits;
 use pakro_index::python_requirements::{
-    PythonRequirementLimits, PythonRequirementSyntax, UnresolvedDependencyReference,
+    PythonRequirementLimits, PythonRequirementSyntax,
 };
+#[cfg(test)]
+use pakro_index::python_requirements::UnresolvedDependencyReference;
 use pakro_index::python_source::PythonSourcePolicy;
 use pakro_resolver::python_native::CandidateKey;
 use std::collections::BTreeMap;
@@ -149,6 +157,7 @@ struct LockedGraphNode<'lock> {
     endpoint: usize,
 }
 impl<'lock, 'config> LockedRegistryReplay<'lock, 'config> {
+    #[cfg(test)]
     pub(crate) fn new_scoped(
         root: &'lock BoundPythonLock,
         key: &GroupKey,
@@ -159,6 +168,7 @@ impl<'lock, 'config> LockedRegistryReplay<'lock, 'config> {
     ) -> Result<Self, LockedGraphError> {
         begin::new_scoped(root, key, raw_roots, root_scopes, target, context)
     }
+    #[cfg(test)]
     pub(crate) fn new(
         root: &'lock BoundPythonLock,
         key: &GroupKey,
@@ -210,36 +220,45 @@ impl fmt::Debug for LockedRegistryReplay<'_, '_> {
 }
 pub(crate) struct LockedPreparedPlan<'lock> {
     root: &'lock BoundPythonLock,
+    #[allow(dead_code)]
     graph: &'lock LockedGraph,
     roots: Vec<PythonRequirementSyntax>,
     root_scopes: Option<Vec<OwnedRootMarkerScope>>,
     target: FrozenRegistryTarget,
     owners: BTreeMap<CandidateKey, RegistryMetadataOwner<'lock>>,
     conda: BTreeMap<CandidateKey, CondaDistribution<'lock>>,
+    #[allow(dead_code)]
     bindings: BTreeMap<String, CandidateKey>,
     derived: DerivedGraphData,
     deadline: Instant,
     retained_utf8: usize,
 }
 impl LockedPreparedPlan<'_> {
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &BoundPythonLock {
         self.root
     }
+    #[cfg(test)]
     pub(crate) fn graph(&self) -> &LockedGraph {
         self.graph
     }
+    #[cfg(test)]
     pub(crate) fn roots(&self) -> &[PythonRequirementSyntax] {
         &self.roots
     }
+    #[cfg(test)]
     pub(crate) fn root_scopes(&self) -> Option<&[OwnedRootMarkerScope]> {
         self.root_scopes.as_deref()
     }
+    #[cfg(test)]
     pub(crate) fn target(&self) -> &FrozenRegistryTarget {
         &self.target
     }
+    #[cfg(test)]
     pub(crate) fn runtime_pin(&self) -> RuntimePin {
         self.graph.runtime()
     }
+    #[cfg(test)]
     pub(crate) fn owner(&self, name: &str) -> Option<&LockedWheelCandidate<'_>> {
         match self
             .bindings
@@ -250,9 +269,11 @@ impl LockedPreparedPlan<'_> {
             _ => None,
         }
     }
+    #[cfg(test)]
     pub(crate) fn node_key(&self, name: &str) -> Option<CandidateKey> {
         self.bindings.get(name).copied()
     }
+    #[cfg(test)]
     pub(crate) fn derived(&self) -> &DerivedGraphData {
         &self.derived
     }
@@ -275,6 +296,7 @@ impl LockedPreparedPlan<'_> {
 impl<'lock> LockedPreparedPlan<'lock> {
     /// Continue the existing shared publication path with the owners that
     /// passed strict replay. No candidate enumeration or solver is invoked.
+    #[cfg(test)]
     pub(crate) fn into_registry_plan(
         self,
     ) -> Result<RegistryPreparedPlan<'lock>, LockedGraphError> {
@@ -335,13 +357,17 @@ impl LockedGraphBuildContinuation<'_, '_> {
     }
 }
 pub(crate) struct LockedGraphSourceContinuation<'lock, 'config> {
+    #[allow(dead_code)]
     replay: LockedRegistryReplay<'lock, 'config>,
+    #[allow(dead_code)]
     location: GraphSourceLocation,
 }
 impl LockedGraphSourceContinuation<'_, '_> {
+    #[cfg(test)]
     pub(crate) fn location(&self) -> GraphSourceLocation {
         self.location
     }
+    #[cfg(test)]
     pub(crate) fn reference_for_source_binding(&self) -> Option<&UnresolvedDependencyReference> {
         match self.location {
             GraphSourceLocation::Root { declaration } => {
@@ -361,7 +387,7 @@ impl LockedGraphSourceContinuation<'_, '_> {
 pub(crate) enum LockedGraphPreparation<'lock, 'config> {
     Ready(LockedPreparedPlan<'lock>),
     NeedsBuild(LockedGraphBuildContinuation<'lock, 'config>),
-    NeedsSourceAdapter(LockedGraphSourceContinuation<'lock, 'config>),
+    NeedsSourceAdapter(#[allow(dead_code)] LockedGraphSourceContinuation<'lock, 'config>),
 }
 impl fmt::Debug for LockedGraphPreparation<'_, '_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {

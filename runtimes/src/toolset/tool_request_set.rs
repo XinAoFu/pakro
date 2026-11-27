@@ -10,7 +10,7 @@ use crate::config::{Config, ConfigMap, Settings};
 use crate::env;
 use crate::env_diff::EnvMap;
 use crate::registry::{REGISTRY, tool_enabled};
-use crate::toolset::{ToolRequest, ToolSource, Toolset};
+use crate::toolset::{ToolRequest, ToolSource};
 use heck::{ToKebabCase, ToShoutySnakeCase};
 use indexmap::IndexMap;
 use itertools::Itertools;
@@ -87,10 +87,6 @@ impl ToolRequestSet {
             .map(|(ba, trl, ts)| (ba.clone(), trl.clone(), ts.clone()))
             .collect::<ToolRequestSet>()
     }
-
-    pub(crate) fn into_toolset(self) -> Toolset {
-        self.into()
-    }
 }
 
 impl Display for ToolRequestSet {
@@ -157,17 +153,6 @@ impl ToolRequestSetBuilder {
     // }
     //
 
-    /// Use custom config files instead of config.config_files.
-    pub(crate) fn with_config_files(mut self, config_files: ConfigMap) -> Self {
-        self.config_files = Some(config_files);
-        self
-    }
-
-    pub(crate) fn without_runtime_args(mut self) -> Self {
-        self.skip_runtime_args = true;
-        self
-    }
-
     pub(crate) async fn build(&self, config: &Arc<Config>) -> eyre::Result<ToolRequestSet> {
         let mut trs = ToolRequestSet::default();
         trs = self.load_config_files(config, trs).await?;
@@ -197,7 +182,6 @@ impl ToolRequestSetBuilder {
     fn is_disabled(&self, ba: &BackendArg) -> bool {
         let backend_type = ba.backend_type();
         backend_type == BackendType::Unknown
-            || (cfg!(windows) && backend_type == BackendType::Asdf)
             || !ba.is_os_supported()
             || !tool_enabled(self.enable_tools.as_ref(), &self.disable_tools, ba)
     }

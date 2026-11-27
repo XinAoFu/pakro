@@ -43,7 +43,6 @@ pub mod config_root;
 pub mod diagnostic;
 pub(crate) mod idiomatic_version;
 pub(crate) mod min_version;
-pub(crate) mod native_python;
 pub mod pakro_toml;
 pub(crate) mod toml;
 pub(crate) mod tool_versions;
@@ -114,6 +113,7 @@ pub(crate) enum StaticConfigError {
     InvalidDocument,
     #[error("configuration package declarations are invalid: {0}")]
     InvalidPackages(String),
+    #[cfg(test)]
     #[error("configuration format has no static declaration parser")]
     UnsupportedFormat,
     #[error("config include contains an unsupported declaration")]
@@ -151,6 +151,7 @@ pub(crate) fn parse_static_config_as(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_static_config(
     bytes: &[u8],
     path: &Path,

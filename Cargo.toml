@@ -2,8 +2,6 @@
 resolver = "3"
 members = [
   "src/crates/pakro-cache-core",
-  "runtimes/crates/aqua-registry",
-  "src/crates/pakro-sigstore",
   "src/crates/pakro-settings",
   "src/crates/pakro-util",
   "src/crates/pakro-dotenv",
@@ -37,17 +35,10 @@ include = [
   "/runtimes/environment/*.rs",
   "/runtimes/assets/**",
   "/runtimes/src/toolinstall/*.py",
-  "/runtimes/src/plugins/core/assets/**",
-  "/runtimes/registry/*.toml",
-  "/runtimes/vendor/aqua-registry/LICENSE",
-  "/runtimes/vendor/aqua-registry/metadata.json",
-  "/runtimes/vendor/aqua-registry/registry.yml",
   "/packages/src/**/*.rs",
   "/packages/src/python_source_build/hook.py",
   "/packages/src/python_resolution/source/fresh/wheel/fixtures/*",
   "/packages/deps/**/*.rs",
-  "/packaging/resources/keys/minisign.pub",
-  "/packaging/resources/keys/zipsign.pub",
   "/tests/support/fixtures/**/*",
 ]
 build = "src/build/main.rs"
@@ -81,24 +72,11 @@ panic = "abort"
 opt-level = 3
 
 [dependencies]
-age = { version = "0.12", features = ["ssh", "plugin"] }
-aube-manifest = { version = "2", default-features = false }
-aube-workspace = "2"
 async-backtrace = "0.2"
 async-trait = "0.1"
-aws-config = { version = "1", default-features = false, features = [
-  "behavior-version-latest",
-  "default-https-client",
-  "rt-tokio",
-  "sso",
-] }
 aws-lc-rs = { version = "1", optional = true, features = [
   "bindgen",
 ] } # TODO: this is only for armv7 currently
-aws-sdk-s3 = { version = "1", default-features = false, features = [
-  "behavior-version-latest",
-  "default-https-client",
-] }
 base64 = "0.23"
 bytesize = "2"
 calm_io = "0.1"
@@ -124,11 +102,9 @@ console = "0.16"
 contracts = "0.6"
 dashmap = "6"
 demand = "2"
-diffy = "0.5"
 pakro-dotenv = { path = "src/crates/pakro-dotenv", version = "0.1" }
 duct = "1"
 dunce = "1"
-expr-lang = "2"
 eyre = "0.6"
 file-id = "0.2"
 filetime = "0.2"
@@ -143,16 +119,7 @@ pakro-index = { path = "packages/crates/pakro-index", version = "0.1" }
 pakro-resolver = { path = "packages/crates/pakro-resolver", version = "0.1" }
 pep440_rs = "0.7"
 fslock = "0.2"
-gix = { version = "<1", default-features = false, features = [
-  "max-performance-safe",
-  "worktree-mutation",
-  "sha1",
-  "sha256",
-  "interrupt",
-  "auto-chain-error",
-] }
 glob = "0.3"
-globwalk = "0.9"
 globset = "0.4"
 ignore = { version = "0.4", features = [] }
 heck = "0.5"
@@ -160,7 +127,6 @@ hex = "0.4"
 http = "1"
 indenter = "0.3"
 indexmap = { version = "2", features = ["serde"] }
-ipnet = { version = "2", features = ["serde"] }
 clx = "3"
 indoc = "2"
 itertools = "0.15"
@@ -168,21 +134,14 @@ jdx-tar = "1"
 jiff = "0.2"
 junction = "2"
 log = "0.4"
-minisign-verify = "0.2"
 miette = { version = "7", features = ["fancy"] }
 nodejs-semver = "6"
-notify = { version = "8", default-features = false, features = [
-  "macos_fsevent",
-] }
-notify-debouncer-full = { version = "0.7", default-features = false }
 num_cpus = "1"
 once_cell = "1"
-packslip = { version = "1.5", default-features = false }
 openssl = { version = "0.10", optional = true }
 path-absolutize = "4"
 pathdiff = "0.2"
 petgraph = "0.8"
-phf = "0.14"
 rand = "0.10"
 rattler = { version = "0.49", default-features = false }
 rattler_conda_types = { version = "0.53", default-features = false }
@@ -210,20 +169,6 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 reqwest-middleware = { package = "astral-reqwest-middleware", version = "0.5" }
 rmp-serde = "1"
-rops = { version = "0.1", default-features = false, features = [
-  "aes-gcm",
-  "sha2",
-  "yaml",
-  "json",
-  "toml",
-  "age",
-] }
-# Not used directly. age renders its error messages through fluent, and
-# rust-embed only bakes the translations into the binary for release builds
-# unless `debug-embed` is on. Without it a debug pakro that formats an age error
-# outside the crate's source tree — e2e inside a container — panics in age's
-# lazy_static instead of reporting the error.
-rust-embed = { version = "8", features = ["debug-embed"] }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
@@ -231,17 +176,13 @@ serde_json = "1"
 serde_yaml = "0.9"
 semver = "1"
 sha2 = "0.11"
-sha3 = "0.10.9"
-blake2 = "0.11.0"
 blake3 = "1"
 chacha20poly1305 = "0.11"
 shell-escape = "0.1"
 shell-words = "1"
 signal-hook = "0.4"
 strum = { version = "0.28", features = ["derive"] }
-supports-hyperlinks = "3"
 tabled = { version = "0.22", features = ["ansi"] }
-taplo = "0.14"
 tempfile = "3"
 tera = "2"
 tera1 = { package = "tera", version = "1" }
@@ -250,25 +191,19 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io", "rt"] }
 toml = { version = "1", features = ["parse", "preserve_order"] }
 toml_edit = { version = "0.25", features = ["parse"] }
-ubi = { version = "0.12", default-features = false }
-unicase = "2"
 unicode-normalization = "0.1"
 url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v7"] }
 usage-lib = { version = "6.11", features = ["docs"] }
 versions = { version = "8", features = ["serde"] }
-aqua-registry = { path = "runtimes/crates/aqua-registry" }
 walkdir = "2"
 which = "8"
 xx = { version = "2", default-features = false, features = ["glob"] }
 xz2 = "=0.1.7"
 zip = { version = "8", default-features = false, features = ["deflate"] }
 zstd = "0.14"
-
-self-replace = { version = "1", optional = true }
-tar = { version = "0.4", optional = true }
-zipsign-api = { version = "0.2", optional = true }
+tar = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 exec = "0.3"
@@ -301,16 +236,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-aqua-registry = { path = "runtimes/crates/aqua-registry" }
 built = { version = "0.8", features = ["chrono"] }
 cfg_aliases = "0.2"
 eyre = "0.6"
-phf_codegen = "0.14"
-regex = "1"
-semver = "1"
-serde = "1"
-serde_yaml = "0.9"
-toml = "1"
 
 [dev-dependencies]
 ctor = "1"
@@ -321,36 +249,29 @@ test-log = "0.2"
 tokio = { version = "1", features = ["test-util"] }
 
 [features]
-self_update = ["dep:self-replace", "dep:tar", "dep:zipsign-api"]
-default = ["native-tls", "self_update"]
+default = ["native-tls"]
 native-tls = [
-  "gix/blocking-http-transport-reqwest-native-tls",
   "reqwest/native-tls",
   "rattler/native-tls",
   "rattler_repodata_gateway/native-tls",
   "pakro-cache-core/native-tls",
   "pakro-util/native-tls",
-  "ubi/native-tls",
   "xx/native-tls",
 ]
 rustls = [
-  "gix/blocking-http-transport-reqwest-rust-tls",
   "reqwest/rustls",
   "rattler/rustls",
   "rattler_repodata_gateway/rustls",
   "pakro-cache-core/rustls",
   "pakro-util/rustls",
-  "ubi/rustls-tls",
   "xx/rustls",
 ]
 rustls-native-roots = [
-  "gix/blocking-http-transport-reqwest-rust-tls",
   "reqwest/rustls",
   "rattler/rustls",
   "rattler_repodata_gateway/rustls",
   "pakro-cache-core/rustls-native-roots",
   "pakro-util/rustls-native-roots",
-  "ubi/rustls-tls",
   "xx/rustls-native-roots",
 ]
 

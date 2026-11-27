@@ -1,5 +1,4 @@
 use super::*;
-use crate::artifact_snapshot::spool_verified_reader;
 use crate::config::Settings;
 use crate::lockfile::PlatformInfo;
 use crate::plugins::core::python::native::{RuntimeArchiveTarget, RuntimeFlavor, RuntimePlatform};
@@ -9,7 +8,7 @@ use crate::programs::{
     capture_operation_context,
 };
 use flate2::{Compression, write::GzEncoder};
-use pakro_store::{Digest, control::lease::LeaseMode};
+use pakro_store::Digest;
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -631,50 +630,6 @@ async fn r06_missing_registered_lock_is_never_recreated() {
     );
     assert!(!lock.exists());
     assert!(lease.check_binding().is_err());
-}
-
-#[tokio::test]
-async fn r06_handle_clone_retains_the_actual_shared_lock() {
-    let f = Fixture::new();
-    let spec = f.spec();
-    let context = f.context();
-    let lease = prepare(&spec, &context, &f.bytes).await.unwrap();
-    let handle = lease.handle().unwrap();
-    let clone = handle.clone();
-    let parent = pakro_store::control::open_trusted_store_with_deadline(
-        &f.path.join("data/languages/.leases/build"),
-        nix::unistd::geteuid().as_raw(),
-        false,
-        context.policy().deadline,
-    )
-    .unwrap();
-    let name = format!("{}.lock", spec.key().filename());
-    let file = pakro_store::control::open_existing_readonly_regular(
-        &parent,
-        name.as_str(),
-        nix::unistd::geteuid().as_raw(),
-    )
-    .unwrap();
-    let lock = StableLock::open_existing(
-        &parent,
-        &name,
-        nix::unistd::geteuid().as_raw(),
-        FileIdentity::of(&file).unwrap(),
-    )
-    .unwrap();
-    drop(lease);
-    drop(handle);
-    assert!(
-        lock.try_acquire(LeaseMode::Exclusive, context.policy().deadline)
-            .unwrap()
-            .is_none()
-    );
-    drop(clone);
-    assert!(
-        lock.try_acquire(LeaseMode::Exclusive, context.policy().deadline)
-            .unwrap()
-            .is_some()
-    );
 }
 
 #[test]

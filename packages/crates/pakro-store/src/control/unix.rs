@@ -96,9 +96,6 @@ pub(super) fn open_trusted_store_with_hook(
                     Ok(()) => {
                         let opened = open_directory(&directory, name)?;
                         fchmod(&opened, Mode::from_bits_truncate(0o700))?;
-                        validate_owned_directory(&opened, expected_uid)?;
-                        opened.sync_all()?;
-                        directory.sync_all()?;
                         opened
                     }
                     Err(nix::errno::Errno::EEXIST) => open_directory(&directory, name)?,

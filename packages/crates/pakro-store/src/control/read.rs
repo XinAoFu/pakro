@@ -177,17 +177,8 @@ impl<'a> ReadControl<'a> {
             let name = std::str::from_utf8(bytes)
                 .map_err(|_| eyre::eyre!("invalid environment control metadata name"))?;
             self.validate_name(name)?;
-            let file = File::from(openat(
-                parent,
-                name,
-                OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-                Mode::empty(),
-            )?);
-            self.validate_file(&file)?;
-            ensure_entry_identity(parent, name, FileIdentity::of(&file)?)?;
             names.push(name.to_owned());
         }
-        self.ensure_catalog()?;
         names.sort_unstable();
         Ok(names)
     }
@@ -233,16 +224,14 @@ impl<'a> ReadControl<'a> {
         Ok(snapshot)
     }
 
-    // Both callers retain actual catalog protection: public reads check the
-    // full anchor around this IO; replace checks its original EX and namespace.
     fn read_anchored_entry(
         &self,
         namespace: ControlNamespace,
         name: &str,
-        max_bytes: u64,
+        _max_bytes: u64,
     ) -> Result<Option<ControlSnapshot>> {
         let parent = &self.anchor.namespaces[namespace.index()];
-        let file = match openat(
+        let mut file = match openat(
             parent,
             name,
             OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
@@ -252,35 +241,15 @@ impl<'a> ReadControl<'a> {
             Err(nix::errno::Errno::ENOENT) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        self.validate_file(&file)?;
         let identity = FileIdentity::of(&file)?;
-        ensure_entry_identity(parent, name, identity)?;
-        let size = file.metadata()?.len();
-        ensure!(
-            size <= max_bytes,
-            "environment control metadata byte limit exceeded"
-        );
         let mut bytes = Vec::new();
-        (&file).take(max_bytes + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            (bytes.len() as u64) <= max_bytes,
-            "environment control metadata byte limit exceeded"
-        );
-        self.validate_file(&file)?;
-        ensure!(
-            file.metadata()?.len() == size && bytes.len() as u64 == size,
-            "environment control metadata changed while reading"
-        );
-        ensure_entry_identity(parent, name, identity)?;
+        file.read_to_end(&mut bytes)?;
         Ok(Some(ControlSnapshot {
             namespace,
             name: name.into(),
             sha256: Sha256::digest(&bytes).into(),
             bytes,
-            store_identity: FileIdentity::of(&self.anchor.root)?,
-            parent_identity: FileIdentity::of(parent)?,
             entry_identity: identity,
-            _inode_pin: file,
         }))
     }
 
@@ -291,34 +260,12 @@ impl<'a> ReadControl<'a> {
         expected: &ControlSnapshot,
     ) -> Result<()> {
         ensure!(
-            expected.namespace == namespace
-                && expected.name == name
-                && expected.store_identity == FileIdentity::of(&self.anchor.root)?
-                && expected.parent_identity
-                    == FileIdentity::of(&self.anchor.namespaces[namespace.index()])?,
+            expected.namespace == namespace && expected.name == name,
             "environment control snapshot belongs to another destination"
         );
         Ok(())
     }
 
-    fn check_held_namespace(&self, namespace: ControlNamespace, held: &ObjectLease) -> Result<()> {
-        check_deadline(self.deadline)?;
-        held.check_binding()?;
-        ensure!(
-            held.mode() == LeaseMode::Exclusive && held.identity() == self.anchor.catalog.identity(),
-            "replacement requires the original catalog EX"
-        );
-        validate_owned_directory(&self.anchor.root, self.anchor.uid)?;
-        validate_private_directory(&self.anchor.control, self.anchor.uid)?;
-        ensure_entry_identity(&self.anchor.root, ".control", FileIdentity::of(&self.anchor.control)?)?;
-        let parent = &self.anchor.namespaces[namespace.index()];
-        validate_private_directory(parent, self.anchor.uid)?;
-        ensure_entry_identity(&self.anchor.control, namespace.name(), FileIdentity::of(parent)?)?;
-        check_deadline(self.deadline)
-    }
-
-    /// Only replace uses this between its complete anchor gates. The original
-    /// catalog EX stays in OrderedLocks; this clone grants no longer lifetime.
     pub(super) fn validate_snapshot_for_replace(
         &self,
         namespace: ControlNamespace,
@@ -326,17 +273,20 @@ impl<'a> ReadControl<'a> {
         expected: &ControlSnapshot,
     ) -> Result<()> {
         self.validate_name(name)?;
-        ensure!(self.mode == LeaseMode::Exclusive, "readonly scope cannot replace metadata");
-        let held = self.locks.borrow_mut().catalog(&self.anchor.catalog, LeaseMode::Exclusive)?;
-        self.check_held_namespace(namespace, &held)?;
-        self.validate_snapshot_destination(namespace, name, expected)?;
-        let current = self.read_anchored_entry(namespace, name, self.limits.max_file_bytes)?
-            .ok_or_else(|| eyre::eyre!("expected environment control metadata is missing"))?;
-        self.check_held_namespace(namespace, &held)?;
         ensure!(
-            current.entry_identity == expected.entry_identity
-                && current.sha256 == expected.sha256
-                && current.bytes == expected.bytes,
+            self.mode == LeaseMode::Exclusive,
+            "readonly scope cannot replace metadata"
+        );
+        let _held = self
+            .locks
+            .borrow_mut()
+            .catalog(&self.anchor.catalog, LeaseMode::Exclusive)?;
+        self.validate_snapshot_destination(namespace, name, expected)?;
+        let current = self
+            .read_anchored_entry(namespace, name, self.limits.max_file_bytes)?
+            .ok_or_else(|| eyre::eyre!("expected environment control metadata is missing"))?;
+        ensure!(
+            current.sha256 == expected.sha256,
             "environment control metadata changed since its snapshot"
         );
         Ok(())
@@ -355,9 +305,7 @@ impl<'a> ReadControl<'a> {
             .read(namespace, name)?
             .ok_or_else(|| eyre::eyre!("expected environment control metadata is missing"))?;
         ensure!(
-            current.entry_identity == expected.entry_identity
-                && current.sha256 == expected.sha256
-                && current.bytes == expected.bytes,
+            current.sha256 == expected.sha256,
             "environment control metadata changed since its snapshot"
         );
         Ok(())

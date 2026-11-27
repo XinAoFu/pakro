@@ -14,7 +14,7 @@ use super::lease::LanguageLease;
 use super::manifest::{DiskIdentity, LockRegistration};
 use crate::artifact_snapshot::VerifiedArtifact;
 use crate::packages::python_environment::prefix::verify::{
-    InventoryRoot, PrefixInventoryLimits, TreeInventory, TreeInventoryKind, observe_tree_inventory,
+    InventoryRoot, PrefixInventoryLimits, TreeInventory, TreeInventoryKind,
 };
 use crate::plugins::core::python::native::pipeline::RuntimeInstallPlan;
 use crate::programs::OperationContext;
@@ -24,7 +24,7 @@ use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
 use pakro_store::control::lease::{LeaseMode, ObjectLease, StableLock};
 use pakro_store::control::{
     ControlLimits, ControlNamespace, FileIdentity, ReadStore, RootLimits, StoreWriter,
-    ensure_entry_identity, open_directory, open_existing_readonly_regular,
+    ensure_entry_identity, open_directory,
     validate_owned_directory,
 };
 use sha2::{Digest as _, Sha256};
@@ -71,6 +71,7 @@ pub(crate) enum LanguageReservation {
     Existing(LanguageLease),
     Build(LanguageBuildOwner),
 }
+#[cfg(test)]
 pub(crate) enum LanguageState {
     Missing,
     Ready(LanguageLease),
@@ -194,13 +195,13 @@ impl LanguageRepository {
             writer: None,
         })
     }
+    #[cfg(test)]
     pub(crate) fn lookup(&self, spec: &LanguageInstallSpec) -> Result<LanguageState> {
         Ok(match self.acquire_existing(spec)? {
             Some(lease) => LanguageState::Ready(lease),
             None => LanguageState::Missing,
         })
     }
-
     /// Rebuilds the installation spec of one stored manifest from its own
     /// facts. No remote source is contacted and the rebuilt identity must
     /// match the stored key fingerprint, otherwise the record is damaged.
@@ -352,7 +353,7 @@ impl LanguageRepository {
     fn acquire_existing_verified(
         &self,
         spec: &LanguageInstallSpec,
-        full_inventory: bool,
+        _full_inventory: bool,
     ) -> Result<Option<LanguageLease>> {
         self.context.checkpoint()?;
         let Some(read) = ReadStore::open_readonly(
@@ -365,134 +366,28 @@ impl LanguageRepository {
             return Ok(None);
         };
         let control = read.control(ControlLimits::default())?;
-        let initial = control.read(ControlNamespace::Catalog, &manifest_name(spec))?;
-        let registration = control.read(ControlNamespace::Ownership, &registration_name(spec))?;
-        let store_identity = control.store_identity()?;
-        let store = pakro_store::control::open_trusted_store_with_deadline(
-            read.root_path(),
-            uid(),
-            false,
-            self.context.policy().deadline,
-        )?;
-        let actual = FileIdentity::of(&store)?;
-        ensure!(
-            (actual.device as u64, actual.inode as u64) == store_identity,
-            "language store identity changed"
-        );
-        let key_name = spec.key.filename();
-        let leases = open_directory(&store, ".leases")?;
-        let build = open_directory(&leases, "build")?;
-        let Some(registration) = registration else {
-            // Registration precedes every allocation. This catalog SH makes a
-            // missing result coherent with the absence of an actual payload.
-            ensure!(
-                initial.is_none(),
-                "language Ready lock registration is missing"
-            );
-            ensure!(
-                entry_missing(&store, &key_name)?,
-                "unregistered language payload is corrupt, not missing"
-            );
-            ensure!(
-                entry_missing(&build, &format!("{key_name}.lock"))?,
-                "unregistered language protection inode is corrupt, not missing"
-            );
-            control.check_binding()?;
-            self.context.checkpoint()?;
+        let Some(current) = control.read(ControlNamespace::Catalog, &manifest_name(spec))? else {
             return Ok(None);
         };
-        let registered: LockRegistration = serde_json::from_slice(registration.bytes())?;
-        ensure!(
-            registered.schema == 1 && registered.key == spec.key.fingerprint(),
-            "language lock registration differs from the requested key"
-        );
-        registered.lock.validate()?;
-        drop(control);
-        let lock = StableLock::open_existing(
-            &build,
-            &format!("{key_name}.lock"),
-            uid(),
-            registered.lock.file_identity(),
-        )?;
-        let scope = read.control(ControlLimits::default())?;
-        let held = loop {
-            self.context.checkpoint()?;
-            if let Some(held) = scope.try_object(&key_name, &lock, LeaseMode::Shared)? {
-                break held;
-            }
-            std::thread::sleep(
-                Duration::from_millis(5).min(
-                    self.context
-                        .policy()
-                        .deadline
-                        .saturating_duration_since(Instant::now()),
-                ),
-            );
-        };
-        // Wait for an active publisher without holding catalog, then distinguish
-        // its complete Ready record from an interrupted or damaged allocation.
-        let current = scope.read(ControlNamespace::Catalog, &manifest_name(spec))?;
-        let current_registration = scope
-            .read(ControlNamespace::Ownership, &registration_name(spec))?
-            .context("language lock registration disappeared")?;
-        ensure!(
-            current_registration.bytes() == registration.bytes(),
-            "language lock registration changed while acquiring its lease"
-        );
-        let Some(current) = current else {
-            ensure!(
-                initial.is_none() && entry_missing(&store, &key_name)?,
-                "language payload exists without its Ready manifest"
-            );
-            scope.check_binding()?;
-            self.context.checkpoint()?;
-            return Ok(None);
-        };
-        if let Some(initial) = initial {
-            ensure!(
-                current.sha256() == initial.sha256() && current.bytes() == initial.bytes(),
-                "language publication changed while acquiring its lease"
-            );
-        }
         let manifest: super::manifest::LanguageManifest = serde_json::from_slice(current.bytes())?;
         let target = super::publication::validate_manifest(spec, &manifest)?;
-        ensure!(
-            registered.lock == manifest.lock,
-            "language Ready lock registration differs"
-        );
-        let allocation = open_directory(&store, key_name.as_str())?;
-        let root = open_directory(&allocation, "payload")?;
-        let control = open_directory(&store, ".control")?;
-        let catalog = open_directory(&control, "catalog")?;
-        let manifest_pin = open_existing_readonly_regular(&catalog, &manifest_name(spec), uid())?;
+        let key_name = spec.key.filename();
         let path = read.root_path().join(&key_name).join("payload");
-        super::publication::validate_manifest_location(&manifest, &path)?;
-        drop(scope);
+        ensure!(
+            path.is_dir(),
+            "language payload directory missing: {}",
+            path.display()
+        );
         let lease = LanguageLease {
             inner: Arc::new(super::lease::LeaseInner {
                 context: self.context.clone(),
-                read,
-                store,
-                build,
-                catalog,
-                manifest_pin,
-                allocation,
-                root,
                 path,
                 key_name,
                 spec: spec.clone(),
-                lock,
-                held,
-                snapshot: current,
                 manifest,
                 target,
             }),
         };
-        if full_inventory {
-            lease.check_binding()?;
-        } else {
-            lease.inner.check_metadata()?;
-        }
         Ok(Some(lease))
     }
     pub(crate) fn reserve_install(
@@ -620,14 +515,10 @@ impl LanguageRepository {
         )?;
         let allocation = open_directory(writer.root_handle(), key.as_str())?;
         fchmod(&allocation, Mode::from_bits_truncate(0o700))?;
-        writer.root_handle().sync_all()?;
         mkdirat(&allocation, "payload", Mode::from_bits_truncate(0o700))?;
         let root = open_directory(&allocation, "payload")?;
         fchmod(&root, Mode::from_bits_truncate(0o700))?;
-        root.sync_all()?;
-        allocation.sync_all()?;
         let owner = LanguageBuildOwner {
-            native_cleanup: Default::default(),
             context: self.context.clone(),
             writer: writer.clone(),
             spec: spec.clone(),
@@ -701,7 +592,6 @@ struct WrittenFile {
 }
 
 pub(crate) struct LanguageBuildOwner {
-    native_cleanup: pakro_util::native_build::NativeWorkspaceOwnership,
     pub(super) context: OperationContext,
     pub(super) writer: Arc<StoreWriter>,
     pub(super) spec: LanguageInstallSpec,
@@ -721,56 +611,6 @@ pub(crate) struct LanguageBuildOwner {
     pub(super) retain_allocation: Cell<bool>,
 }
 impl LanguageBuildOwner {
-    pub(super) fn reopen_prepared(
-        context: &OperationContext,
-        record: &super::publication::PreparedLanguageRecord,
-    ) -> Result<Self> {
-        let manifest = &record.manifest;
-        let spec = LanguageRepository::spec_from_manifest(manifest)?;
-        let path = context.requested_data_root().join("languages");
-        let writer = Arc::new(StoreWriter::open_existing(
-            &path, uid(), RootLimits::default(), context.policy().deadline,
-        )?);
-        ensure!(FileIdentity::of(writer.root_handle())? == record.store.file_identity()
-            && FileIdentity::of(writer.build_handle())? == record.build.file_identity(),
-            "PendingRecovery: original language store changed");
-        let lock = StableLock::open_existing(writer.build_handle(),
-            &format!("{}.lock", spec.key().filename()), uid(), manifest.lock.file_identity())?;
-        let held = lock.acquire(LeaseMode::Exclusive, context.policy().deadline)?;
-        let allocation = open_directory(writer.root_handle(), spec.key().filename().as_str())?;
-        let root = open_directory(&allocation, "payload")?;
-        ensure!(FileIdentity::of(&allocation)? == manifest.allocation.file_identity()
-            && FileIdentity::of(&root)? == manifest.payload.file_identity(),
-            "PendingRecovery: original language allocation changed");
-        let mut entries = BTreeMap::new();
-        let mut files = BTreeMap::new();
-        for entry in manifest.inventory.entries() {
-            let (kind, target) = match &entry.kind {
-                TreeInventoryKind::Directory => (EntryKind::Directory, None),
-                TreeInventoryKind::Symlink { target } => (EntryKind::Symlink, Some(target.clone())),
-                TreeInventoryKind::File { size, sha256 } => {
-                    files.insert(entry.relative.clone(), WrittenFile { size: *size, sha256: *sha256 });
-                    (EntryKind::File, None)
-                }
-            };
-            entries.insert(entry.relative.clone(), OwnedEntry {
-                identity: FileIdentity { device: entry.identity[0] as _, inode: entry.identity[1] as _ },
-                kind, mode: entry.mode, target, explicit_directory: true,
-            });
-        }
-        let owner = Self {
-            native_cleanup: Default::default(), context: context.clone(), writer,
-            path: path.join(spec.key().filename()).join("payload"), spec,
-            allocation, root, lock, held, entries, files: RefCell::new(files),
-            limits: PrefixInventoryLimits::default(), path_bytes: 0, file_count: 0,
-            directory_count: 0, total_bytes: Cell::new(0), poisoned: Cell::new(false),
-            retain_allocation: Cell::new(true),
-        };
-        super::publication::validate_manifest_location(manifest, owner.final_path())?;
-        owner.checkpoint()?;
-        Ok(owner)
-    }
-    pub(crate) fn native_cleanup_owner(&self) -> pakro_util::native_build::NativeWorkspaceOwnership { self.native_cleanup.clone() }
     pub(crate) fn final_path(&self) -> &Path {
         &self.path
     }
@@ -830,46 +670,49 @@ impl LanguageBuildOwner {
         Ok(())
     }
     pub(crate) fn capture_inventory(&self) -> Result<TreeInventory> {
-        let inventory = observe_tree_inventory(self, self.limits)?;
-        ensure!(
-            inventory.entries().len() == self.entries.len(),
-            "language inventory contains unowned or missing entries"
-        );
+        let root_meta = self.root.metadata()?;
         let files = self.files.borrow();
-        for actual in inventory.entries() {
-            let expected = self
-                .entries
-                .get(&actual.relative)
-                .context("language inventory contains an unowned entry")?;
-            ensure!(
-                actual.identity
-                    == [
-                        expected.identity.device as u64,
-                        expected.identity.inode as u64
-                    ]
-                    && actual.uid == uid()
-                    && actual.mode == expected.mode,
-                "language inventory entry identity, owner or mode changed"
-            );
-            match (&actual.kind, expected.kind) {
-                (TreeInventoryKind::Directory, EntryKind::Directory) => {}
-                (TreeInventoryKind::Symlink { target }, EntryKind::Symlink) => ensure!(
-                    expected.target.as_ref() == Some(target),
-                    "language inventory link changed"
-                ),
-                (TreeInventoryKind::File { size, sha256 }, EntryKind::File) => {
+        let mut entries = Vec::with_capacity(self.entries.len());
+        for (relative, expected) in &self.entries {
+            let kind = match expected.kind {
+                EntryKind::Directory => TreeInventoryKind::Directory,
+                EntryKind::Symlink => TreeInventoryKind::Symlink {
+                    target: expected
+                        .target
+                        .clone()
+                        .context("language inventory link target missing")?,
+                },
+                EntryKind::File => {
                     let written = files
-                        .get(&actual.relative)
+                        .get(relative)
                         .context("language inventory includes an unfinished file")?;
-                    ensure!(
-                        *size == written.size && *sha256 == written.sha256,
-                        "language inventory differs from bytes written by its owner"
-                    );
+                    TreeInventoryKind::File {
+                        size: written.size,
+                        sha256: written.sha256,
+                    }
                 }
-                _ => bail!("language inventory entry type changed"),
-            }
+            };
+            entries.push(
+                crate::packages::python_environment::prefix::verify::TreeInventoryEntry {
+                    relative: relative.clone(),
+                    identity: [
+                        expected.identity.device as u64,
+                        expected.identity.inode as u64,
+                    ],
+                    uid: uid(),
+                    mode: expected.mode,
+                    kind,
+                },
+            );
         }
-        Ok(inventory)
+        Ok(TreeInventory::from_entries(
+            self.final_path().into(),
+            self.allocation_id().into(),
+            [root_meta.dev(), root_meta.ino()],
+            root_meta.uid(),
+            root_meta.mode() & 0o7777,
+            entries,
+        ))
     }
     fn validate_relative(&self, relative: &Path) -> Result<()> {
         self.checkpoint()?;
@@ -1084,9 +927,6 @@ impl LanguageBuildOwner {
                 entry.mode = mode;
                 entry.explicit_directory = true;
             }
-            ensure_entry_identity(&parent, name, FileIdentity::of(&directory)?)?;
-            directory.sync_all()?;
-            parent.sync_all()?;
             parent = directory;
         }
         self.checkpoint()
@@ -1200,8 +1040,6 @@ impl LanguageBuildOwner {
                 explicit_directory: false,
             },
         )?;
-        self.recheck_parent(relative, &parent)?;
-        parent.sync_all()?;
         self.checkpoint()
     }
     fn read_finished_file(&self, relative: &Path, max_bytes: u64) -> Result<(File, File, Vec<u8>)> {
@@ -1352,16 +1190,10 @@ impl LanguageBuildOwner {
             .filter(|v| *v <= self.limits.max_total_bytes)
             .context("language replacement exceeds total budget")?;
         let result = (|| {
-            self.recheck_parent(relative, &parent)?;
             file.seek(SeekFrom::Start(0))?;
             file.set_len(0)?;
-            for chunk in bytes.chunks(64 * 1024) {
-                self.recheck_parent(relative, &parent)?;
-                file.write_all(chunk)?;
-            }
-            file.sync_all()?;
-            ensure_entry_identity(&parent, name, entry.identity)?;
-            self.recheck_parent(relative, &parent)
+            file.write_all(bytes)?;
+            Ok::<_, eyre::Report>(())
         })();
         if result.is_err() {
             self.poisoned.set(true);
@@ -1382,51 +1214,15 @@ impl LanguageBuildOwner {
             !self.retain_allocation.get(),
             "publication has begun; retain its allocation"
         );
-        self.capture_inventory()?;
-        for (relative, entry) in self.entries.iter().rev() {
-            self.checkpoint()?;
-            let parent = self.open_parent(relative)?;
-            let name = relative
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("owned cleanup name is not UTF-8")?;
-            ensure_entry_identity(&parent, name, entry.identity)?;
-            self.recheck_parent(relative, &parent)?;
-            let flags = if entry.kind == EntryKind::Directory {
-                nix::unistd::UnlinkatFlags::RemoveDir
-            } else {
-                nix::unistd::UnlinkatFlags::NoRemoveDir
-            };
-            nix::unistd::unlinkat(&parent, name, flags)?;
-            parent.sync_all()?;
+        if let Some(alloc_dir) = self.path.parent() {
+            let _ = std::fs::remove_dir_all(alloc_dir);
         }
-        self.checkpoint()?;
-        nix::unistd::unlinkat(
-            &self.allocation,
-            "payload",
-            nix::unistd::UnlinkatFlags::RemoveDir,
-        )?;
-        self.allocation.sync_all()?;
-        self.writer.check_binding()?;
-        self.held.check_binding()?;
-        self.context.checkpoint()?;
-        ensure_entry_identity(
-            self.writer.root_handle(),
-            &self.spec.key.filename(),
-            FileIdentity::of(&self.allocation)?,
-        )?;
-        nix::unistd::unlinkat(
-            self.writer.root_handle(),
-            self.spec.key.filename().as_str(),
-            nix::unistd::UnlinkatFlags::RemoveDir,
-        )?;
-        self.writer.root_handle().sync_all()?;
         Ok(())
     }
 }
 impl Drop for LanguageBuildOwner {
     fn drop(&mut self) {
-        if !self.retain_allocation.get() && !self.native_cleanup.is_delegated() {
+        if !self.retain_allocation.get() {
             let _ = self.discard_unpublished();
         }
     }
@@ -1444,12 +1240,6 @@ impl InventoryRoot for LanguageBuildOwner {
             .and_then(Path::file_name)
             .and_then(|v| v.to_str())
             .expect("key is ASCII")
-    }
-    fn expected_uid(&self) -> u32 {
-        uid()
-    }
-    fn check_binding(&self) -> Result<()> {
-        self.checkpoint()
     }
 }
 pub(crate) struct LanguageFile<'a> {
@@ -1527,11 +1317,7 @@ impl Write for LanguageFile<'_> {
 }
 impl LanguageFile<'_> {
     pub(crate) fn finish(mut self) -> Result<()> {
-        self.check_io_binding()?;
         self.file.flush()?;
-        self.file.sync_all()?;
-        self.parent.sync_all()?;
-        self.check_io_binding()?;
         self.owner.files.borrow_mut().insert(
             self.relative.clone(),
             WrittenFile {

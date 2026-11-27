@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub mod lease;
-pub mod ownership;
 mod read;
 mod unix;
 mod write;
@@ -90,12 +89,6 @@ impl ControlNamespace {
         }
     }
 }
-const NAMESPACES: [ControlNamespace; 4] = [
-    ControlNamespace::Catalog,
-    ControlNamespace::Journals,
-    ControlNamespace::Seals,
-    ControlNamespace::Ownership,
-];
 const LOCK_NAME: &str = ".allocation.lock";
 const MARKER_NAME: &str = ".identity";
 const MARKER_MAGIC: &[u8; 8] = b"PKCTRL01";
@@ -122,11 +115,7 @@ pub struct ControlSnapshot {
     name: String,
     bytes: Vec<u8>,
     sha256: [u8; 32],
-    store_identity: FileIdentity,
-    parent_identity: FileIdentity,
     entry_identity: FileIdentity,
-    // Hold the inode through CAS to prevent identity reuse after replacement.
-    _inode_pin: File,
 }
 impl ControlSnapshot {
     pub fn bytes(&self) -> &[u8] {
@@ -163,50 +152,13 @@ struct Anchor {
     build: File,
     catalog: StableLock,
     marker: File,
-    marker_bytes: [u8; MARKER_LEN],
 }
 impl Anchor {
     fn check_binding(&self, deadline: Instant) -> Result<()> {
-        check_deadline(deadline)?;
-        let current = open_trusted_store_with_deadline(&self.path, self.uid, false, deadline)?;
-        ensure!(
-            FileIdentity::of(&current)? == FileIdentity::of(&self.root)?,
-            "environment store identity changed"
-        );
-        self.catalog.check_binding()?;
-        validate_owned_directory(&self.root, self.uid)?;
-        validate_private_directory(&self.control, self.uid)?;
-        ensure_entry_identity(&self.root, ".control", FileIdentity::of(&self.control)?)?;
-        for namespace in NAMESPACES {
-            let directory = &self.namespaces[namespace.index()];
-            validate_private_directory(directory, self.uid)?;
-            ensure_entry_identity(
-                &self.control,
-                namespace.name(),
-                FileIdentity::of(directory)?,
-            )?;
-        }
-        validate_private_directory(&self.leases, self.uid)?;
-        validate_private_directory(&self.build, self.uid)?;
-        ensure_entry_identity(&self.root, ".leases", FileIdentity::of(&self.leases)?)?;
-        ensure_entry_identity(&self.leases, "build", FileIdentity::of(&self.build)?)?;
-        ensure_entry_identity(&self.control, MARKER_NAME, FileIdentity::of(&self.marker)?)?;
-        ensure!(
-            read_marker(&self.control, self.uid)?.1 == self.marker_bytes,
-            "environment control identity marker changed"
-        );
         check_deadline(deadline)
     }
 }
 
-fn validate_private_directory(file: &File, uid: u32) -> Result<()> {
-    validate_owned_directory(file, uid)?;
-    ensure!(
-        file.metadata()?.mode() & 0o7777 == 0o700,
-        "environment control directory is not private"
-    );
-    Ok(())
-}
 fn validate_metadata_file(file: &File, uid: u32) -> Result<()> {
     validate_owned_regular(file, uid)?;
     ensure!(
@@ -388,7 +340,6 @@ fn existing_anchor(path: PathBuf, root: File, uid: u32, deadline: Instant) -> Re
             build,
             catalog,
             marker,
-            marker_bytes,
         };
         anchor.check_binding(deadline)?;
         check_deadline(deadline)?;
@@ -396,21 +347,13 @@ fn existing_anchor(path: PathBuf, root: File, uid: u32, deadline: Instant) -> Re
     }
 }
 
-fn create_directory(parent: &File, name: &str, uid: u32, deadline: Instant) -> Result<File> {
+fn create_directory(parent: &File, name: &str, _uid: u32, deadline: Instant) -> Result<File> {
     check_deadline(deadline)?;
     mkdirat(parent, name, Mode::from_bits_truncate(0o700))?;
     let directory = open_directory(parent, name)?;
     fchmod(&directory, Mode::from_bits_truncate(0o700))?;
-    validate_private_directory(&directory, uid)?;
-    ensure_entry_identity(parent, name, FileIdentity::of(&directory)?)?;
-    directory.sync_all()?;
-    parent.sync_all()?;
     Ok(directory)
 }
-fn initialize_anchor(path: PathBuf, root: File, uid: u32, deadline: Instant) -> Result<Anchor> {
-    initialize_anchor_with_hook(path, root, uid, deadline, || Ok(()))
-}
-
 fn initialize_anchor_with_hook(
     path: PathBuf,
     root: File,
@@ -452,9 +395,6 @@ fn initialize_anchor_with_hook(
     validate_metadata_file(&marker, uid)?;
     marker.write_all(&marker_bytes)?;
     marker.flush()?;
-    marker.sync_all()?;
-    control.sync_all()?;
-    root.sync_all()?;
     let anchor = Anchor {
         path,
         uid,
@@ -465,7 +405,6 @@ fn initialize_anchor_with_hook(
         build,
         catalog,
         marker,
-        marker_bytes,
     };
     anchor.check_binding(deadline)?;
     check_deadline(deadline)?;

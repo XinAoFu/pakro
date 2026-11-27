@@ -85,6 +85,7 @@ fn conda_key(owner: &CondaDistribution<'_>) -> CandidateKey {
     }
     CandidateKey(sha2::Digest::finalize(hash).into())
 }
+#[cfg(test)]
 pub(super) fn new<'lock, 'config>(
     root: &'lock BoundPythonLock,
     key: &GroupKey,
@@ -104,6 +105,7 @@ pub(super) fn new_with_conda<'lock, 'config>(
 ) -> Result<LockedRegistryReplay<'lock, 'config>, LockedGraphError> {
     new_inner(root, key, raw_roots, None, target, context, conda)
 }
+#[cfg(test)]
 pub(super) fn new_scoped<'lock, 'config>(
     root: &'lock BoundPythonLock,
     key: &GroupKey,

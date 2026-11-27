@@ -42,7 +42,6 @@ macro_rules! warn_once {
 
 #[macro_use]
 pub mod cmd;
-pub mod agecrypt;
 pub mod args;
 pub mod cache;
 pub mod cancel;
@@ -56,24 +55,16 @@ pub mod env_value;
 pub mod errors;
 pub mod exit;
 pub mod file;
-pub mod forgejo;
 pub mod fuzzy;
 pub mod git;
 pub mod github;
-pub mod github_relay;
-pub mod gitlab;
-pub mod gpg;
 pub mod hash;
 pub mod http;
 pub mod inline_command;
 pub mod jobs;
 pub mod lock_file;
 pub mod netrc;
-pub mod native_build;
-pub mod native_exec;
 pub mod network;
-pub mod packslip_pins;
-pub mod packslip_requirements;
 pub mod parallel;
 pub mod path;
 pub mod path_env;
@@ -84,7 +75,6 @@ pub mod rand;
 pub mod redactions;
 pub mod remote_source;
 pub mod resolve_progress;
-pub mod sandbox;
 pub mod semver;
 pub mod shells;
 pub mod style;
@@ -97,7 +87,3 @@ pub mod tokens;
 pub mod user_agent;
 pub mod versions_host;
 pub mod wildcard;
-pub mod windows_console;
-pub mod windows_posix;
-#[cfg(windows)]
-pub mod windows_process;

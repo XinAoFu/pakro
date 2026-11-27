@@ -19,6 +19,7 @@ pub(crate) mod document;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResolutionIntent {
+    #[cfg(test)]
     Locked,
     Resolve,
 }
@@ -44,6 +45,7 @@ impl BoundPythonLock {
         Self::acquire_inner(path, limits, deadline, false)
     }
 
+    #[cfg(test)]
     pub(crate) fn acquire_conda(path: &Path, limits: LockModelLimits, deadline: Instant) -> Result<Self> {
         Self::acquire_inner(path, limits, deadline, true)
     }
@@ -128,10 +130,6 @@ impl BoundPythonLock {
         self.model.as_ref()
     }
 
-    pub(crate) fn document_session(&self) -> &ProjectLockSession {
-        &self.session
-    }
-
     pub(crate) fn recheck(&self) -> Result<()> {
         match &self.origin {
             LockOrigin::Acquired(image) => self.session.recheck(image),
@@ -202,6 +200,7 @@ impl BoundPythonLock {
                 owner: self,
                 pin,
             })),
+            #[cfg(test)]
             (None, ResolutionIntent::Locked) => Ok(FilePinLookup::Missing),
             (None, ResolutionIntent::Resolve) => {
                 Ok(FilePinLookup::Fresh(FreshFileSlot { owner: self, file }))
@@ -333,6 +332,7 @@ impl fmt::Debug for BoundPythonLock {
 pub(crate) enum FilePinLookup<'a> {
     Existing(ExistingFileSlot<'a>),
     Fresh(FreshFileSlot<'a>),
+    #[cfg(test)]
     Missing,
 }
 
@@ -386,6 +386,7 @@ impl fmt::Debug for FilePinLookup<'_> {
         out.write_str(match self {
             Self::Existing(_) => "FilePinLookup::Existing",
             Self::Fresh(_) => "FilePinLookup::Fresh",
+            #[cfg(test)]
             Self::Missing => "FilePinLookup::Missing",
         })
     }

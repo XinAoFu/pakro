@@ -6,5 +6,3 @@ pub(crate) mod layouts;
 pub(crate) mod lease;
 pub(crate) mod manifest;
 pub(crate) mod tree;
-
-pub(crate) mod removal;

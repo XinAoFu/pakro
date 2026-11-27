@@ -57,13 +57,6 @@ const PYPY_PORTABLE_METADATA: &str = r###"[
 ]
 "###;
 
-// Exact official SHA256 rows, read 2026-10-15.
-// https://pypy.org/checksums.html
-const PYPY_PORTABLE_CHECKSUMS: &str = r###"<pre class="literal-block">b7282bc4484bceae5bc4cc04e05ee4faf51cb624c8fc7a69d92e5fdf0d0c96aa  pypy3.9-v7.3.8-aarch64-portable.tar.bz2
-0210536e9f1841ba283c13b04783394050837bb3e6f4091c9f1bd9c7f2b94b55  pypy3.8-v7.3.8-aarch64-portable.tar.bz2
-639c76f128a856747aee23a34276fa101a7a157ea81e76394fbaf80b97dcf2f2  pypy3.7-v7.3.8-aarch64-portable.tar.bz2</pre>
-"###;
-
 fn target(arch: &str, platform: RuntimePlatform) -> RuntimeArchiveTarget {
     RuntimeArchiveTarget::new(arch, platform).unwrap()
 }

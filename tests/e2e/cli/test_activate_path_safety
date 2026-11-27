@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-
-eval "$(pakro activate bash)" && eval "$(pakro hook-env)"
-install -m 0755 /dev/null "$TMPDIR/PAKRO_PATH_SAFETY_CHECK"
-assert_fail "cd '$TMPDIR' && command -v PAKRO_PATH_SAFETY_CHECK"

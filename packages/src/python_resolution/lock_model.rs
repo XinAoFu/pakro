@@ -186,6 +186,7 @@ pub(crate) enum PinEvidence {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PinId([u8; 32]);
 impl PinId {
+    #[cfg(test)]
     pub(crate) fn from_bytes(value: [u8; 32]) -> Self {
         Self(value)
     }
@@ -452,6 +453,7 @@ impl RuntimePin {
     pub(crate) fn content_tree(&self) -> &[u8; 32] {
         &self.content_tree
     }
+    #[cfg(test)]
     pub(crate) fn recipe(&self) -> u32 {
         self.recipe
     }
@@ -917,6 +919,7 @@ impl PythonLockModel {
     pub(crate) fn check_limits(&self, limits: LockModelLimits) -> LockModelResult<()> {
         validate_owned(self, limits)
     }
+    #[cfg(test)]
     pub(crate) fn decode_projection(raw: &str, limits: LockModelLimits) -> LockModelResult<Self> {
         decode::projection(raw, limits)
     }
@@ -1469,8 +1472,6 @@ impl<'de> DeserializeSeed<'de> for PythonLockSeed {
 #[path = "lock_model/source_builds.rs"]
 mod source_builds;
 
-#[path = "lock_model/replace_group.rs"]
-mod replace_group;
 
 #[cfg(test)]
 #[path = "lock_model/tests.rs"]

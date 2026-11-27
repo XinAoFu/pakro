@@ -126,7 +126,9 @@ pub(crate) struct WheelTransformIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WheelReservedKind {
     File,
+    #[cfg(test)]
     Directory,
+    #[cfg(test)]
     ExclusiveTree,
 }
 
@@ -718,7 +720,9 @@ impl<'a, 'm> Layout<'a, 'm> {
             let rule: &mut ReservedRule = reserved_index.entry(entry.path.clone()).or_default();
             match entry.kind {
                 WheelReservedKind::File => rule.file = true,
+                #[cfg(test)]
                 WheelReservedKind::Directory => rule.directory = true,
+                #[cfg(test)]
                 WheelReservedKind::ExclusiveTree => rule.exclusive = true,
             }
             ensure!(

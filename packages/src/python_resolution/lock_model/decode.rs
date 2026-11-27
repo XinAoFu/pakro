@@ -788,7 +788,9 @@ record!(PythonLockModel, f, {
 mod builds;
 use builds::BuildWire;
 
+#[cfg(test)]
 struct ProjectionSeed<'a>(&'a mut Context);
+#[cfg(test)]
 impl<'de> DeserializeSeed<'de> for ProjectionSeed<'_> {
     type Value = PythonLockModel;
     fn deserialize<D: de::Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
@@ -814,6 +816,7 @@ impl<'de> DeserializeSeed<'de> for ProjectionSeed<'_> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn projection(raw: &str, limits: LockModelLimits) -> LockModelResult<PythonLockModel> {
     valid_limits(limits)?;
     count(

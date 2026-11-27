@@ -3,9 +3,7 @@
 use eyre::{Result, ensure};
 use pakro_store::Digest;
 
-use crate::libraries::project::repository::ProjectRepository;
 use crate::packages::python_environment::model::{GenerationRecord, InputKind, PackageGraphRecord};
-use crate::programs::OperationContext;
 
 pub(crate) use crate::packages::python_environment::model::{
     PackageGraphEdge as GraphEdge, PackageGraphNode as GraphNode,
@@ -86,7 +84,6 @@ pub(crate) struct CommittedGraph {
     fingerprint: [u8; 32],
     layout: [u8; 32],
     language: [u8; 32],
-    allocation: String,
     source_locators: Option<std::collections::BTreeMap<String, String>>,
 }
 impl CommittedGraph {
@@ -108,9 +105,6 @@ impl CommittedGraph {
     }
     pub(crate) fn language(&self) -> &[u8; 32] {
         &self.language
-    }
-    pub(crate) fn allocation(&self) -> &str {
-        &self.allocation
     }
     pub(crate) fn source_locators(&self) -> Option<&std::collections::BTreeMap<String, String>> {
         self.source_locators.as_ref()
@@ -140,6 +134,7 @@ impl CommittedGraph {
                     check_content(node, &pin, slot.pin())?;
                 }
                 FilePinLookup::Fresh(slot) => slot.recheck_for(root)?,
+                #[cfg(test)]
                 FilePinLookup::Missing => eyre::bail!("package source pin is unavailable"),
             }
         }
@@ -214,19 +209,9 @@ impl CommittedGraph {
             fingerprint: *record.graph(),
             layout,
             language,
-            allocation: record.allocation().into(),
             source_locators: record.source_locators().cloned(),
         }))
     }
-}
-pub(crate) fn read_graph(
-    context: &OperationContext,
-    project: uuid::Uuid,
-) -> Result<Option<CommittedGraph>> {
-    let repository = ProjectRepository::open_readonly(context)?;
-    repository
-        .read_views()
-        .package_graph(&super::identity::ProjectIdentity::from_uuid(project))
 }
 
 #[cfg(test)]

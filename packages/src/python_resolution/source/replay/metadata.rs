@@ -48,6 +48,7 @@ impl LockedWheelCandidate<'_> {
             }
         }
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> Option<SourceObservationKey> {
         match &self.provenance {
             ReplayProvenance::Cache
@@ -74,6 +75,7 @@ impl LockedWheelCandidate<'_> {
     pub(crate) fn facts(&self) -> &PythonDependencyMetadataFacts {
         &self.facts
     }
+    #[cfg(test)]
     pub(crate) fn recheck(&self) -> LockedMetadataResult<()> {
         self.slot
             .recheck()
@@ -187,8 +189,6 @@ mod tests;
 
 pub(in crate::packages::python_resolution::source) struct RetainedLockedWheel<'lock> {
     slot: ExistingFileSlot<'lock>,
-    provenance: ReplayProvenance,
-    facts: PythonDependencyMetadataFacts,
 }
 impl<'lock> LockedWheelCandidate<'lock> {
     pub(in crate::packages::python_resolution::source) fn into_build_evidence(
@@ -196,28 +196,16 @@ impl<'lock> LockedWheelCandidate<'lock> {
     ) -> (InspectedWheelArchive, RetainedLockedWheel<'lock>) {
         let LockedWheelCandidate {
             slot,
-            provenance,
+            provenance: _,
             archive,
-            facts,
+            facts: _,
         } = self;
-        (
-            archive,
-            RetainedLockedWheel {
-                slot,
-                provenance,
-                facts,
-            },
-        )
+        (archive, RetainedLockedWheel { slot })
     }
 }
 impl RetainedLockedWheel<'_> {
     pub(in crate::packages::python_resolution::source) fn pin(&self) -> &ContentPin {
         self.slot.pin()
-    }
-    pub(in crate::packages::python_resolution::source) fn facts(
-        &self,
-    ) -> &PythonDependencyMetadataFacts {
-        &self.facts
     }
     pub(in crate::packages::python_resolution::source) fn recheck_for(
         &self,

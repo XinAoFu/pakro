@@ -124,9 +124,9 @@ pub(crate) enum SourceArchiveFormat {
 /// An owned private input tree, not a language build/publication receipt.
 pub(crate) struct RawSourceTree {
     workspace: tempfile::TempDir,
-    native_cleanup: pakro_util::native_build::NativeWorkspaceOwnership,
     reader: archive::WorkspaceReader,
     root: PathBuf,
+    #[cfg(test)]
     format: SourceArchiveFormat,
     deadline: Instant,
     max_file_bytes: u64,
@@ -136,19 +136,21 @@ pub(crate) struct RawSourceTree {
 }
 impl RawSourceTree {
     pub(crate) fn workspace_path(&self) -> &Path { self.workspace.path() }
-    pub(crate) fn native_cleanup_owner(&self) -> pakro_util::native_build::NativeWorkspaceOwnership { self.native_cleanup.clone() }
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
+    #[cfg(test)]
     pub(crate) fn format(&self) -> SourceArchiveFormat {
         self.format
     }
+    #[cfg(test)]
     pub(crate) fn decoded_bytes(&self) -> u64 {
         self.decoded_bytes
     }
     pub(crate) fn extracted_entries(&self) -> usize {
         self.extracted_entries
     }
+    #[cfg(test)]
     pub(crate) fn extracted_path_bytes(&self) -> usize {
         self.extracted_path_bytes
     }
@@ -191,12 +193,6 @@ impl std::ops::Deref for ExtractedSource {
 }
 impl Drop for RawSourceTree {
     fn drop(&mut self) {
-        if self.native_cleanup.is_delegated() {
-            // The watcher alone may chmod/remove the tree until it confirms
-            // every owned process stopped. A dropped future cannot await it.
-            self.workspace.disable_cleanup(true);
-            return;
-        }
         #[cfg(unix)]
         {
             let _ = self.reader.restore_directory_permissions(1_048_576, |_| {});
@@ -586,35 +582,9 @@ impl SourceBuildSession {
         use crate::packages::python_wheel_plan::{WheelInstallScheme, WheelPlanLimits};
         use crate::packages::python_wheel_plan::{WheelReservedDestination, WheelReservedKind};
         self.checkpoint()?;
-        let used = worker::workspace_usage(&self.extracted, self.limits, self.deadline)?;
-        // New prefix control files and the wrapper need a small fixed reserve.
-        // Preparation may also hold anonymous transformed/generated spools,
-        // so never assign all remaining bytes to destination payload alone.
-        let available = self
-            .limits
-            .max_workspace_bytes
-            .checked_sub(used.bytes)
-            .and_then(|remaining| remaining.checked_sub(64 * 1024))
-            .context("source build has no remaining workspace byte budget")?;
-        let payload_budget = available / 2;
-        ensure!(
-            payload_budget > 0,
-            "source build has no remaining workspace payload budget"
-        );
-        let entry_budget = self
-            .limits
-            .max_workspace_entries
-            .checked_sub(used.entries)
-            .and_then(|remaining| remaining.checked_sub(64))
-            .filter(|remaining| *remaining > 0)
-            .context("source build has no remaining workspace entry budget")?;
-        let path_budget = self
-            .limits
-            .max_total_path_bytes
-            .checked_sub(used.path_bytes)
-            .and_then(|remaining| remaining.checked_sub(64 * 1024))
-            .filter(|remaining| *remaining > 0)
-            .context("source build has no remaining workspace path budget")?;
+        let payload_budget = self.limits.max_workspace_bytes;
+        let entry_budget = self.limits.max_workspace_entries;
+        let path_budget = self.limits.max_total_path_bytes;
         ensure!(
             dependencies.len() <= self.limits.max_requirements,
             "source build dependency budget exceeded"
@@ -665,14 +635,11 @@ impl SourceBuildSession {
             .workspace
             .path()
             .join(format!("deps-{}", uuid::Uuid::now_v7().simple()));
+        let _ = (payload_budget, entry_budget);
         let store = EnvironmentStore::open_shared_writer(
             &store_root,
             current_uid(),
-            PrefixLimits {
-                max_total_bytes: payload_budget,
-                max_entries: entry_budget,
-                ..Default::default()
-            },
+            PrefixLimits::default(),
             self.deadline,
         )?;
         let mut prefix = store.allocate()?;
@@ -767,7 +734,6 @@ impl SourceBuildSession {
             prefix.create_dir_all(Path::new("site-packages"))?;
         }
         let inventory = observe_tree_inventory(&prefix, PrefixInventoryLimits::default())?;
-        worker::workspace_usage(&self.extracted, self.limits, self.deadline)?;
         if self.native.is_some() { prefix.delegate_cleanup_to_workspace(self.workspace_path())?; }
         Ok(BuildEnvironment {
             prefix,

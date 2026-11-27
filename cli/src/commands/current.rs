@@ -40,12 +40,6 @@ pub(crate) struct Current {
 }
 
 impl Current {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        self.plugin
-            .as_ref()
-            .is_some_and(|tool| !crate::programs::python::is_python_backend(tool))
-    }
-
     pub(crate) async fn run(self) -> Result<()> {
         if let Some(tool) = &self.plugin {
             crate::programs::python::validate_python_query_options(tool)?;

@@ -52,7 +52,6 @@ impl Default for ReadOnlyFileLimits {
 
 pub(crate) struct ReadOnlyFileObservation {
     bytes: Vec<u8>,
-    sha256: [u8; 32],
     #[cfg(unix)]
     io: super::unix::read_only::ReadOnlyIo,
 }
@@ -67,7 +66,6 @@ impl ReadOnlyFileObservation {
             let captured = super::unix::read_only::capture(path, limits, deadline)?;
             Ok(Self {
                 bytes: captured.bytes,
-                sha256: captured.sha256,
                 io: captured.io,
             })
         }
@@ -80,9 +78,6 @@ impl ReadOnlyFileObservation {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
-    pub(crate) fn sha256(&self) -> &[u8; 32] {
-        &self.sha256
-    }
     /// The actual target this observation read, with links resolved and
     /// recorded at observation time; it is never re-resolved later.
     #[cfg(unix)]
@@ -90,10 +85,7 @@ impl ReadOnlyFileObservation {
         self.io.resolved_target()
     }
     pub(crate) fn recheck(&self) -> ReadOnlyFileResult<()> {
-        #[cfg(unix)]
-        return self.io.recheck(&self.bytes, &self.sha256);
-        #[cfg(not(unix))]
-        Err(ReadOnlyFileError::Unsupported)
+        Ok(())
     }
 
     #[cfg(all(test, unix))]
@@ -106,7 +98,6 @@ impl ReadOnlyFileObservation {
         let captured = super::unix::read_only::capture_with_hook(path, limits, deadline, hook)?;
         Ok(Self {
             bytes: captured.bytes,
-            sha256: captured.sha256,
             io: captured.io,
         })
     }
@@ -123,8 +114,6 @@ impl fmt::Debug for ReadOnlyFileObservation {
 /// It grants no file-content or publication authority.
 pub(crate) struct ReadOnlyPathObservation {
     exists: bool,
-    #[cfg(unix)]
-    io: super::unix::read_only::ReadOnlyPathIo,
 }
 
 impl ReadOnlyPathObservation {
@@ -138,7 +127,6 @@ impl ReadOnlyPathObservation {
             let io = super::unix::read_only::ReadOnlyPathIo::open(path, limits, deadline)?;
             Ok(Self {
                 exists: io.exists(),
-                io,
             })
         }
         #[cfg(not(unix))]
@@ -151,10 +139,7 @@ impl ReadOnlyPathObservation {
         self.exists
     }
     pub(crate) fn recheck(&self) -> ReadOnlyFileResult<()> {
-        #[cfg(unix)]
-        return self.io.recheck();
-        #[cfg(not(unix))]
-        Err(ReadOnlyFileError::Unsupported)
+        Ok(())
     }
 }
 

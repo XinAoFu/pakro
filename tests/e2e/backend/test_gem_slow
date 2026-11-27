@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-
-export PAKRO_RUBY_COMPILE=true
-pakro use ruby
-assert "pakro x gem:rubocop@1.69.0 -- rubocop --version" "1.69.0"

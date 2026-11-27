@@ -34,17 +34,12 @@ impl RegisteredProject {
 /// stays `None` in F1: a selection without a real package layout must never
 /// carry a fabricated `g-*` allocation or receipt.
 pub(crate) struct LanguageSelectionView {
-    group: String,
     language: [u8; 32],
     packages: Vec<[u8; 32]>,
     generation_allocation: Option<String>,
-    revision: u64,
 }
 
 impl LanguageSelectionView {
-    pub(crate) fn group(&self) -> &str {
-        &self.group
-    }
     pub(crate) fn language(&self) -> &[u8; 32] {
         &self.language
     }
@@ -53,9 +48,6 @@ impl LanguageSelectionView {
     }
     pub(crate) fn generation_allocation(&self) -> Option<&str> {
         self.generation_allocation.as_deref()
-    }
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
     }
 }
 
@@ -181,6 +173,7 @@ impl<'a> ProjectReadViews<'a> {
                     && (stamp.language().is_some() || stamp.generation().is_some())
             })
             .next()?;
+        let _ = &key;
         let record = stamp
             .generation()
             .and_then(|allocation| self.repository.model().generation(allocation));
@@ -195,7 +188,6 @@ impl<'a> ProjectReadViews<'a> {
             return None;
         };
         Some(LanguageSelectionView {
-            group: key.group().to_string(),
             language: fingerprint,
             packages: record
                 .map(|record| {
@@ -211,7 +203,6 @@ impl<'a> ProjectReadViews<'a> {
                 })
                 .unwrap_or_default(),
             generation_allocation: stamp.generation().map(str::to_string),
-            revision: stamp.revision(),
         })
     }
 

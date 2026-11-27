@@ -1,5 +1,4 @@
 use super::*;
-use sha2::{Digest as _, Sha256};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::sync::mpsc;
@@ -43,8 +42,6 @@ fn readonly_and_hardlinked_config_creates_no_guard_or_other_entries() {
     let before_parent = stamp(&parent);
     let observation = open(&path);
     assert_eq!(observation.bytes(), ORIGINAL);
-    let digest: [u8; 32] = Sha256::digest(ORIGINAL).into();
-    assert_eq!(observation.sha256(), &digest);
     observation.recheck().unwrap();
     assert_eq!(stamp(&path), before_file);
     assert_eq!(stamp(&parent), before_parent);

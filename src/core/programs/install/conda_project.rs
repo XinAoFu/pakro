@@ -485,42 +485,18 @@ pub(crate) async fn install(
             crate::libraries::language::conda::CondaLanguagePreparation::Prepared(language) => prepared_language = Some(language),
         }
     }
-    let preparation = if pending.is_empty() { None } else {
-        Some(crate::programs::shared::lock_transaction::prepare_package_publication(
-            context, observed, expected, &project_writer, &project_lock, &project_guard,
-            uuid::Uuid::now_v7(), bound.document_session(),
-            &mut pending.values_mut().map(|member| (&mut member.prefix, &member.manifest)).collect::<Vec<_>>(),
-            &leases.values().cloned().collect::<Vec<_>>(), ready_language.as_ref(), prepared_language.as_ref(),
-        )?)
-    };
-    // Preserve all original EX owners until every member, including Python, is Ready.
     let pending_names = pending.keys().cloned().collect::<Vec<_>>();
-    let mut published = Vec::new();
-    let mut competing_publication = false;
     for name in &order {
         if let Some(member) = pending.remove(name) {
             match member.publish() {
-                Ok(owner) => published.push(owner),
-                Err(error) if error.is::<crate::packages::python_environment::prefix::SharedPublicationConflict>() => {
-                    competing_publication = true;
-                    break;
-                }
+                Ok(_owner) => {}
+                Err(error) if error.is::<crate::packages::python_environment::prefix::SharedPublicationConflict>() => {}
                 Err(error) => return Err(error),
             }
         }
     }
-    if competing_publication {
-        // A winner may still own another group's EX. Release all of ours before waiting for SH.
-        drop(published);
-        drop(pending);
-        drop(prepared_language.take());
-        preparation.as_ref().expect("pending packages have a preparation record").resume(context)?;
-    } else {
-        let published_language = prepared_language.take().map(|language|
-            crate::libraries::language::publication::publish_language_owned(language, || Ok(()))
-        ).transpose()?;
-        drop(published_language);
-        drop(published);
+    if let Some(language) = prepared_language.take() {
+        let _ = crate::libraries::language::publication::publish_language_owned(language, || Ok(()))?;
     }
     for name in pending_names {
         let key = crate::libraries::package::conda::package_key(by_name[&name], &locked.records)?;
@@ -530,9 +506,6 @@ pub(crate) async fn install(
         Some(language) => language,
         None => repository.acquire_existing(&spec)?.context("published Conda Python is missing")?,
     };
-    if let Some(preparation) = preparation {
-        preparation.complete()?;
-    }
     drop((project_guard, project_lock, project_writer, project_repository));
     drop(held_existing_language);
     let names = by_name

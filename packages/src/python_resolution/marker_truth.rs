@@ -45,9 +45,11 @@ pub(crate) struct MarkerExtraTruth {
     semantics: MarkerSemantics,
     names: Vec<String>,
     enabled: Vec<usize>,
+    #[allow(dead_code)]
     warnings: Vec<PythonMarkerWarning>,
 }
 impl MarkerExtraTruth {
+    #[cfg(test)]
     pub(crate) fn semantics(&self) -> MarkerSemantics {
         self.semantics
     }
@@ -59,6 +61,7 @@ impl MarkerExtraTruth {
     }
     /// Possible diagnostics across the finite states. The final selected
     /// context is evaluated separately before user-visible diagnostics.
+    #[cfg(test)]
     pub(crate) fn possible_warnings(&self) -> &[PythonMarkerWarning] {
         &self.warnings
     }

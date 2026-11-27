@@ -7,7 +7,6 @@ use pakro_index::{WheelBuildTag, WheelTag, normalize_py_name};
 use pakro_resolver::solve::{Pep440, VersionAdapter};
 
 use super::usage::InspectionUsage;
-use super::zip_directory::normalize_path;
 use super::{WheelCoreMetadata, WheelLimits, WheelScheme, WheelWarning};
 
 pub(super) fn valid_name(value: &str) -> bool {
@@ -140,7 +139,6 @@ fn format_version(value: &str, label: &str) -> Result<(u32, u32)> {
 pub(super) struct WheelHeaders {
     pub root_scheme: WheelScheme,
     pub tags: Vec<WheelTag>,
-    pub build: Option<WheelBuildTag>,
     pub warnings: Vec<WheelWarning>,
 }
 
@@ -208,7 +206,6 @@ pub(super) fn parse_wheel(
     Ok(WheelHeaders {
         root_scheme,
         tags,
-        build,
         warnings,
     })
 }
@@ -275,26 +272,4 @@ pub(super) fn parse_core(
         parsed_version.to_string(),
         warnings,
     ))
-}
-
-pub(super) fn validate_licenses(
-    metadata: &WheelCoreMetadata,
-    info: &str,
-    files: &BTreeSet<&str>,
-) -> Result<()> {
-    if metadata.metadata_version < (2, 4) {
-        return Ok(());
-    }
-    for value in metadata.values("license-file") {
-        ensure!(
-            !value.split('/').any(|part| part == ".."),
-            "METADATA License-File has parent components"
-        );
-        let path = normalize_path(value, "METADATA License-File")?;
-        ensure!(
-            files.contains(format!("{info}/licenses/{path}").as_str()),
-            "METADATA License-File is missing from licenses inventory"
-        );
-    }
-    Ok(())
 }

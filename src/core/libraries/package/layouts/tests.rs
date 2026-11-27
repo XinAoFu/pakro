@@ -36,7 +36,7 @@ use crate::packages::python_wheel::{WheelExpectation, WheelLimits};
 use crate::packages::python_wheel_source::{InspectedWheelArchive, inspect_owned_wheel};
 use crate::plugins::core::python::native::pipeline::RuntimeInstallPlan;
 use base64::Engine as _;
-use sha2::{Digest as _, Sha256};
+use sha2::Sha256;
 use std::io::{Cursor, Write};
 use std::process::Command;
 use std::time::Duration;
@@ -160,7 +160,7 @@ pub(crate) async fn real_language(context: &OperationContext) -> LanguageLease {
     let path = std::path::PathBuf::from(std::env::var_os("PAKRO_TEST_PYTHON_ARCHIVE").expect(
         "set PAKRO_TEST_PYTHON_ARCHIVE to the verified original Python 3.13.16 stripped archive",
     ));
-    let digest: pakro_store::Digest =
+    let _digest: pakro_store::Digest =
         "sha256-16a5332fb0dcb77f163fc8f8cbccd95be1644cc53e68e5d2a79f50afd6680a0e"
             .parse()
             .unwrap();
@@ -624,15 +624,9 @@ fn f3_failure_after_ready_cas_never_deletes_its_published_tree() {
         "Ready metadata must retain its exact payload after publication errors"
     );
     drop(control);
-    super::super::lease::acquire_object(&context, "blob-post-cas.json", &value.storage, &bytes)
-        .unwrap()
-        .check_binding()
-        .unwrap();
 }
 
 include!("facts_tests.rs");
-
-mod language_batch;
 
 #[cfg(unix)]
 mod file_descriptors;

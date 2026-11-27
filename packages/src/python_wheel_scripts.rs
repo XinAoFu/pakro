@@ -70,6 +70,7 @@ impl WheelEntryPoint {
     pub(crate) fn extras(&self) -> &[String] {
         &self.extras
     }
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> WheelEntryPointKind {
         self.kind
     }

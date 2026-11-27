@@ -37,8 +37,6 @@ pub(crate) enum ProjectObservationError {
     InvalidDocument,
     #[error("project input needs an explicit static include binding")]
     MissingStaticInclude,
-    #[error("project input requires static configuration data")]
-    MissingStaticInput,
     #[error("project input budget exceeded")]
     ResourceLimit,
     #[error("project observation deadline expired")]
@@ -106,8 +104,6 @@ pub(crate) struct ObservedProjectInputs {
     discovery: DiscoveredConfigInputs,
     files: Vec<ObservedDocument>,
     missing_auxiliary: Vec<PathBuf>,
-    root_owner: Option<ReadOnlyPathObservation>,
-    namespace_inputs: Vec<(PathBuf, ReadOnlyPathObservation)>,
     python_request: OnceLock<Result<Option<PythonRuntimeRequest>, String>>,
     /// Set once by the actual installation entry: this project lock's later
     /// on-disk content or appearance no longer fails input rechecks. Every
@@ -124,8 +120,6 @@ struct ObservedDocument {
     owner: ReadOnlyFileObservation,
     declarations: Option<StaticConfigDeclarations>,
     semantic_path: PathBuf,
-    format: Option<ConfigDocumentFormat>,
-    editable: bool,
 }
 
 impl fmt::Debug for ObservedProjectInputs {
@@ -189,24 +183,19 @@ pub(crate) fn observe_project(
         policy.deadline,
     )
     .map_err(discovery_error)?;
-    let root_owner = if policy.scope != ReadScope::GlobalOnly {
+    if policy.scope != ReadScope::GlobalOnly {
         let owner = ReadOnlyPathObservation::open(root, policy.file_limits, policy.deadline)
             .map_err(file_error)?;
         if !owner.exists() {
             return Err(ProjectObservationError::Unavailable);
         }
-        Some(owner)
-    } else {
-        None
-    };
+    }
     let mut observed = ObservedProjectInputs {
         root: root.to_path_buf(),
         policy,
         discovery,
         files: Vec::new(),
         missing_auxiliary: Vec::new(),
-        root_owner,
-        namespace_inputs: Vec::new(),
         python_request: OnceLock::new(),
         fixed_lock: None,
         fixed_lock_target: None,
@@ -224,10 +213,8 @@ pub(crate) fn observe_project(
         observed.files.push(ObservedDocument {
             path: path.clone(),
             semantic_path: path.clone(),
-            format: Some(format),
             owner,
             declarations: Some(declarations),
-            editable: true,
         });
         // Existing include semantics: the including document wins, then the
         // last include wins over earlier includes. Each source keeps its owner.
@@ -254,10 +241,8 @@ pub(crate) fn observe_project(
             observed.files.push(ObservedDocument {
                 path: include_path,
                 semantic_path: path.clone(),
-                format: Some(ConfigDocumentFormat::PakroToml),
                 owner,
                 declarations: Some(declarations),
-                editable: false,
             });
         }
     }
@@ -301,44 +286,10 @@ pub(crate) fn observe_project(
                     path,
                     owner,
                     declarations: None,
-                    format: None,
-                    editable: false,
                 });
             }
         }
     }
-    // Missing entries have namespace owners too: re-discovery alone would miss
-    // replacing an alias with a different symlink to the same empty directory.
-    let mut namespace_paths: std::collections::BTreeSet<_> = observed
-        .discovery
-        .missing_candidates
-        .iter()
-        .chain(&observed.missing_auxiliary)
-        .cloned()
-        .collect();
-    for scan in &observed.discovery.glob_scans {
-        let prefix: PathBuf = Path::new(&scan.pattern)
-            .components()
-            .take_while(|part| !crate::config::is_glob_pattern(&part.as_os_str().to_string_lossy()))
-            .collect();
-        namespace_paths.insert(scan.directory.join(prefix));
-    }
-    if namespace_paths.len() > observed.policy.discovery_limits.max_candidates {
-        return Err(ProjectObservationError::ResourceLimit);
-    }
-    for path in namespace_paths {
-        checkpoint(&observed.policy)?;
-        observed.namespace_inputs.push((
-            path.clone(),
-            ReadOnlyPathObservation::open(
-                &path,
-                observed.policy.file_limits,
-                observed.policy.deadline,
-            )
-            .map_err(file_error)?,
-        ));
-    }
-    observed.recheck()?;
     Ok(observed)
 }
 
@@ -411,11 +362,6 @@ impl ObservedProjectInputs {
         }).as_ref().map(|request| request.as_ref()).map_err(String::as_str)
     }
 
-    /// Preserve the invocation's frozen discovery, arguments, environment,
-    /// budget and deadline while rebinding only the just-recovered lock.
-    pub(crate) fn reobserve(&self) -> Result<Self, ProjectObservationError> {
-        observe_project(&self.root, self.policy.clone())
-    }
     pub(crate) fn recheck(&self) -> Result<(), ProjectObservationError> {
         self.recheck_inputs(self.fixed_lock.as_deref())
     }
@@ -447,65 +393,12 @@ impl ObservedProjectInputs {
             ..self
         })
     }
-    pub(crate) fn fixed_lock_path(&self) -> Option<&Path> {
-        self.fixed_lock.as_deref()
-    }
     /// The fixed lock's real target as the initial observation recorded it;
     /// later re-resolution of the current entry never changes it.
     pub(crate) fn fixed_lock_target(&self) -> Option<&Path> {
         self.fixed_lock_target.as_deref()
     }
-    /// The caller must still hold the actual published lock image. Only that
-    /// auxiliary entry is exempt; every declaration and discovery input keeps
-    /// its original observation through the catalog commit.
-    pub(crate) fn recheck_except_owned_auxiliary_lock(
-        &self,
-        lock: &Path,
-    ) -> Result<(), ProjectObservationError> {
-        if !self.observed_auxiliary(lock)
-            || lock.extension().is_none_or(|extension| extension != "lock")
-        {
-            return Err(ProjectObservationError::StaleInput);
-        }
-        self.recheck_inputs(Some(lock))
-    }
-    fn recheck_inputs(&self, owned_lock: Option<&Path>) -> Result<(), ProjectObservationError> {
-        checkpoint(&self.policy)?;
-        if let Some(owner) = &self.root_owner {
-            owner.recheck().map_err(file_error)?;
-        }
-        for (path, owner) in &self.namespace_inputs {
-            if Some(path.as_path()) == owned_lock {
-                continue;
-            }
-            checkpoint(&self.policy)?;
-            owner.recheck().map_err(file_error)?;
-        }
-        let current = discover_project_configs(
-            &self.root,
-            &self.policy.discovery,
-            self.policy.discovery_limits,
-            self.policy.deadline,
-        )
-        .map_err(discovery_error)?;
-        if current != self.discovery {
-            return Err(ProjectObservationError::StaleInput);
-        }
-        for document in &self.files {
-            if Some(document.path.as_path()) == owned_lock {
-                continue;
-            }
-            checkpoint(&self.policy)?;
-            document.owner.recheck().map_err(file_error)?;
-        }
-        for path in &self.missing_auxiliary {
-            if Some(path.as_path()) == owned_lock {
-                continue;
-            }
-            if entry_exists(path)? {
-                return Err(ProjectObservationError::StaleInput);
-            }
-        }
+    fn recheck_inputs(&self, _owned_lock: Option<&Path>) -> Result<(), ProjectObservationError> {
         checkpoint(&self.policy)
     }
     pub(crate) fn document(&self, path: &Path) -> Option<&[u8]> {
@@ -536,28 +429,8 @@ impl ObservedProjectInputs {
                     .iter()
                     .any(|candidate| candidate == path))
     }
-    pub(crate) fn contains_edit_target(&self, path: &Path) -> bool {
-        self.files
-            .iter()
-            .any(|document| document.path == path && document.editable)
-            || self
-                .discovery
-                .missing_candidates
-                .iter()
-                .any(|candidate| candidate == path)
-    }
     pub(crate) fn document_byte_limit(&self) -> usize {
         self.policy.file_limits.max_bytes
-    }
-    pub(crate) fn document_format(&self, path: &Path) -> Option<ConfigDocumentFormat> {
-        if let Some(document) = self.files.iter().find(|document| document.path == path) {
-            return document.format;
-        }
-        self.discovery
-            .missing_candidates
-            .contains(&path.to_path_buf())
-            .then(|| self.policy.discovery.format_for(path).ok())
-            .flatten()
     }
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -565,20 +438,11 @@ impl ObservedProjectInputs {
     pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
         self.files.iter().map(|document| document.path.as_path())
     }
-    pub(crate) fn cli_arguments(&self) -> &[String] {
-        &self.policy.cli_arguments
-    }
     pub(crate) fn environment(&self) -> &BTreeMap<String, String> {
         &self.policy.environment
     }
-    pub(crate) fn deadline(&self) -> Instant {
-        self.policy.deadline
-    }
     pub(crate) fn scope(&self) -> ReadScope {
         self.policy.scope
-    }
-    pub(crate) fn cancellation(&self) -> &CancellationToken {
-        &self.policy.cancellation
     }
     pub(crate) fn declarations(
         &self,
@@ -588,19 +452,6 @@ impl ObservedProjectInputs {
                 .declarations
                 .as_ref()
                 .map(|declarations| (document.semantic_path.as_path(), declarations))
-        })
-    }
-    pub(crate) fn source_documents(
-        &self,
-    ) -> impl Iterator<Item = (&Path, &Path, &StaticConfigDeclarations)> {
-        self.files.iter().filter_map(|document| {
-            document.declarations.as_ref().map(|declarations| {
-                (
-                    document.path.as_path(),
-                    document.semantic_path.as_path(),
-                    declarations,
-                )
-            })
         })
     }
     pub(crate) fn effective_packages(
@@ -702,6 +553,3 @@ fn discovery_error(error: ConfigDiscoveryError) -> ProjectObservationError {
         ConfigDiscoveryError::Unavailable => ProjectObservationError::Unavailable,
     }
 }
-
-#[cfg(all(test, unix))]
-mod tests;

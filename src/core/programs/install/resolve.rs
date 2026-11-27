@@ -17,11 +17,11 @@ use crate::packages::python_resolution::source::registry_depot::closed::{
 use crate::packages::python_resolution::source::registry_depot::{
     RegistryDepotContext, RegistryPreparation, RegistryRootScope, ResolveRegistryDepot,
 };
-use crate::packages::python_wheel_source::InspectedWheelArchive;
 use crate::programs::OperationContext;
 use crate::programs::shared::python_roots::{self, PythonLockIntent, PythonRoot};
 
 pub(crate) struct ClosedGraph<'root> {
+    #[cfg(test)]
     roots: Vec<PackageRoot>,
     graph: ClosedRegistryGraph<'root>,
     builds: Vec<(
@@ -30,14 +30,12 @@ pub(crate) struct ClosedGraph<'root> {
     )>,
     build_locators: BTreeMap<String, String>,
 }
+#[cfg(test)]
 pub(crate) struct PackageRoot {
-    name: String,
     version: String,
 }
+#[cfg(test)]
 impl PackageRoot {
-    pub(crate) fn name(&self) -> &str {
-        &self.name
-    }
     pub(crate) fn version(&self) -> &str {
         &self.version
     }
@@ -87,9 +85,11 @@ impl<'root> ClosedGraph<'root> {
         self.graph.recheck_for(root)?;
         Ok(urls)
     }
+    #[cfg(test)]
     pub(crate) fn roots(&self) -> &[PackageRoot] {
         &self.roots
     }
+    #[cfg(test)]
     pub(crate) fn graph(&self) -> &ClosedRegistryGraph<'root> {
         &self.graph
     }
@@ -286,7 +286,7 @@ impl<'root> ClosedGraph<'root> {
     #[cfg(test)]
     pub(crate) fn into_sources(
         self,
-    ) -> Result<(Vec<InspectedWheelArchive>, RetainedGraphEvidence<'root>)> {
+    ) -> Result<(Vec<crate::packages::python_wheel_source::InspectedWheelArchive>, RetainedGraphEvidence<'root>)> {
         Ok(self.graph.into_shared_sources()?)
     }
 }
@@ -375,10 +375,10 @@ async fn resolve_registry_declarations<'root>(
         roots.len() <= registry.limits.max_roots,
         "package root limit exceeded"
     );
+    #[cfg(test)]
     let exact = roots
         .iter()
         .map(|root| PackageRoot {
-            name: root.name.clone(),
             version: root.version.clone(),
         })
         .collect();
@@ -410,6 +410,7 @@ async fn resolve_registry_declarations<'root>(
     context.checkpoint()?;
     graph.recheck_for(root)?;
     Ok(ClosedGraph {
+        #[cfg(test)]
         roots: exact,
         graph,
         builds: budget.records(),

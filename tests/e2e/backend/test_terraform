@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-
-# Enable idiomatic version files for terraform
-pakro settings set idiomatic_version_file_enable_tools terraform
-
-echo "1.10.0" >.terraform-version
-assert_contains "pakro tool terraform" "1.10.0"

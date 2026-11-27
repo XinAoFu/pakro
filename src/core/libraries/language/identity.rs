@@ -69,6 +69,7 @@ impl TargetIdentity {
     pub(crate) fn fingerprint(self) -> [u8; 32] {
         self.0
     }
+    #[cfg(test)]
     pub(crate) fn filename(self) -> String {
         format!("target-{}", hex::encode(self.0))
     }
@@ -81,6 +82,7 @@ impl AsRef<[u8; 32]> for TargetIdentity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LanguageInput {
+    #[cfg(test)]
     Artifact(ArtifactId),
     Release([u8; 32]),
     CondaArtifact {
@@ -122,6 +124,7 @@ impl LanguageKey {
         hash.field(version.as_bytes());
         hash.field(input.target.as_ref());
         match input.input {
+            #[cfg(test)]
             LanguageInput::Artifact(artifact) => {
                 hash.field(b"artifact");
                 hash.digest(artifact.digest());

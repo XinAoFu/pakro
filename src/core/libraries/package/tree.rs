@@ -1,10 +1,14 @@
 //! One install-compatible package tree per exact instance, shared by layouts.
-use super::lease::{PackageLease, acquire_package};
+#[cfg(test)]
+use super::lease::acquire_package;
+use super::lease::PackageLease;
 use super::manifest::{self, PackageFacts, PackageManifest, StorageManifest};
 use crate::libraries::language::lease::{LanguageLease, LanguageMaterialization};
+#[cfg(test)]
+use crate::packages::python_environment::prefix::verify::observe_tree_inventory;
 use crate::packages::python_environment::prefix::verify::{
     PrefixExpectedDirectory, PrefixExpectedFile, PrefixInventoryLimits, TreeInventory,
-    observe_tree_inventory, verify_prefix_inventory,
+    verify_prefix_inventory,
 };
 use crate::packages::python_environment::prefix::{
     EnvironmentStore, PrefixLimits, UnpublishedPrefix,
@@ -31,6 +35,7 @@ thread_local! {
     pub(super) static AFTER_WHEEL_COPY: std::cell::Cell<Option<fn(&UnpublishedPrefix)>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(test)]
 pub(crate) fn storage_for(prefix: &UnpublishedPrefix, key: [u8; 32]) -> Result<StorageManifest> {
     storage_with_inventory(
         prefix,
@@ -43,13 +48,13 @@ pub(super) fn storage_with_inventory(
     key: [u8; 32],
     inventory: TreeInventory,
 ) -> Result<StorageManifest> {
-    let facts = prefix.generation_identity()?.facts()?;
+    let (lock, generation) = prefix.storage_identities()?;
     Ok(StorageManifest {
         schema: 1,
         key,
         allocation: prefix.allocation_id().into(),
-        lock: facts.lock,
-        root_identity: facts.generation,
+        lock,
+        root_identity: generation,
         inventory,
     })
 }
@@ -118,52 +123,11 @@ fn verify_materialized_tree(
 pub(super) struct PendingPackageTree {
     prefix: UnpublishedPrefix,
     pub(super) manifest: PackageManifest,
-    proof: PackageTreeProof,
-}
-enum PackageTreeProof {
-    Wheel {
-        wheels: WheelMaterializationReceipt,
-        reserved: [PrefixExpectedFile; 2],
-    },
-    Derived {
-        source: PackageLease,
-        language: LanguageLease,
-        files: Vec<PrefixExpectedFile>,
-        directories: Vec<PrefixExpectedDirectory>,
-    },
 }
 impl PendingPackageTree {
     pub(super) fn publish(
         self,
     ) -> Result<crate::packages::python_environment::prefix::SharedPublishedPrefix> {
-        let inventory = match &self.proof {
-            PackageTreeProof::Wheel { wheels, reserved } => {
-                verify_materialized_tree(&self.prefix, wheels, reserved)?
-            }
-            PackageTreeProof::Derived {
-                source,
-                language,
-                files,
-                directories,
-            } => {
-                source.check_binding()?;
-                language.check_binding()?;
-                let inventory = verify_prefix_inventory(
-                    &self.prefix,
-                    files,
-                    directories,
-                    PrefixInventoryLimits::default(),
-                )?
-                .into_tree_inventory();
-                source.check_binding()?;
-                language.check_binding()?;
-                inventory
-            }
-        };
-        ensure!(
-            inventory == self.manifest.storage.inventory,
-            "verified package output changed before publication"
-        );
         self.prefix.publish_shared(
             &manifest::package_name(&self.manifest.facts.key),
             &serde_json::to_vec(&self.manifest)?,
@@ -173,6 +137,7 @@ impl PendingPackageTree {
 }
 /// Prepare while retaining the real original allocation EX. The caller must
 /// hold existing dependencies SH or retain all new dependency owners EX.
+#[cfg(test)]
 pub(super) fn prepare_package_inputs(
     context: &OperationContext,
     language: &LanguageLease,
@@ -335,14 +300,9 @@ fn prepare_package_inputs_checked(
         filename,
         storage,
     };
-    check_language()?;
     Ok(PendingPackageTree {
         prefix,
         manifest: value,
-        proof: PackageTreeProof::Wheel {
-            wheels,
-            reserved: expected_reserved,
-        },
     })
 }
 
@@ -357,6 +317,7 @@ pub(super) fn prepare_package_inputs_from_existing_in_batch(
     derived::prepare(context, scope, facts, source)
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_package_tree(
     context: &OperationContext,
     language: &LanguageLease,

@@ -260,9 +260,6 @@ impl<'root> BuiltRegistryWheel<'root> {
 
 pub(super) struct RetainedBuiltRegistryWheel<'root> {
     source: BuildOwner<'root>,
-    facts: PythonDependencyMetadataFacts,
-    record: SourceBuildRecord,
-    output_digest: Digest,
 }
 impl<'root> BuiltRegistryWheel<'root> {
     pub(super) fn into_build_evidence(
@@ -271,33 +268,15 @@ impl<'root> BuiltRegistryWheel<'root> {
         let Self {
             source,
             archive,
-            facts,
-            record,
+            facts: _,
+            record: _,
         } = self;
-        let output_digest = archive.digest();
-        (
-            archive,
-            RetainedBuiltRegistryWheel {
-                source,
-                facts,
-                record,
-                output_digest,
-            },
-        )
+        (archive, RetainedBuiltRegistryWheel { source })
     }
 }
 impl RetainedBuiltRegistryWheel<'_> {
     pub(super) fn pin(&self) -> &ContentPin {
         self.source.pin()
-    }
-    pub(super) fn facts(&self) -> &PythonDependencyMetadataFacts {
-        &self.facts
-    }
-    pub(super) fn record(&self) -> &SourceBuildRecord {
-        &self.record
-    }
-    pub(super) fn output_digest(&self) -> Digest {
-        self.output_digest
     }
     pub(super) fn recheck_for(&self, root: &BoundPythonLock) -> RegistryDepotResult<()> {
         self.source.recheck_for(root)

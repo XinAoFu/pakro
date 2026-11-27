@@ -230,7 +230,6 @@ pub struct EnvResults {
 }
 
 pub(super) struct EnvDirectiveContext<'a> {
-    config: &'a Arc<Config>,
     tera_ctx: &'a mut tera::Context,
     tera: &'a mut Option<TeraEngine>,
     results: &'a mut EnvResults,
@@ -238,12 +237,6 @@ pub(super) struct EnvDirectiveContext<'a> {
     source: &'a Path,
     exec_env: &'a EnvMap,
     config_root: &'a Path,
-    /// The caller's resolved toolset, when the caller has one. `Toolset::env` does; plain
-    /// `Config::env` does not, because it runs before any toolset exists. Directives that need to
-    /// know *which* version of a tool is active — rather than just rendering `tools.*` templates —
-    /// read it from here, since CLI overrides such as `--tool python@3.12` only ever reach a
-    /// toolset and are never written back to `Config`.
-    toolset: Option<&'a Toolset>,
 }
 
 impl EnvDirectiveContext<'_> {
@@ -268,6 +261,7 @@ pub(crate) enum ToolsFilter {
     ToolsOnly,
     #[default]
     NonToolsOnly,
+    #[cfg(test)]
     Both,
     /// `tools = true` directives, but only plain `Val` (`KEY = value`) entries.
     /// Env *modules* (Module/Source/File/Path) are skipped because they
@@ -324,12 +318,12 @@ impl EnvResults {
     /// [`Self::resolve`] for callers that already have a resolved toolset. See
     /// [`EnvDirectiveContext::toolset`] for why a directive would want it.
     pub(crate) async fn resolve_with_toolset(
-        config: &Arc<Config>,
+        _config: &Arc<Config>,
         mut ctx: tera::Context,
         initial: &EnvMap,
         input: Vec<(EnvDirective, PathBuf)>,
         resolve_opts: EnvResolveOptions,
-        toolset: Option<&Toolset>,
+        _toolset: Option<&Toolset>,
     ) -> eyre::Result<Self> {
         for (directive, source) in &input {
             if let EnvDirective::Module(name, _, _) = directive {
@@ -378,6 +372,7 @@ impl EnvResults {
                 let should_include = match &resolve_opts.tools {
                     ToolsFilter::ToolsOnly => directive.options().tools,
                     ToolsFilter::NonToolsOnly => !directive.options().tools,
+                    #[cfg(test)]
                     ToolsFilter::Both => true,
                     ToolsFilter::ToolsOnlyVals => {
                         directive.options().tools && matches!(directive, EnvDirective::Val(..))
@@ -546,76 +541,11 @@ impl EnvResults {
                         r.vars.insert(k, (v.clone(), source.clone()));
                     }
                 }
-                EnvDirective::Age {
-                    key: ref k,
-                    ref options,
-                    ..
-                } => {
-                    r.track_redaction_override(k, options.redact);
-                    // Decrypt age-encrypted value
-                    let res = crate::agecrypt::decrypt_age_directive(&directive).await;
-                    let decrypted_v = match res {
-                        Ok(decrypted_v) => {
-                            // Parse as template after decryption
-                            r.parse_template(&ctx, &mut tera, &source, &env_vars, k, &decrypted_v)?
-                        }
-                        Err(e) if Settings::get().age.strict => {
-                            return Err(e)
-                                .wrap_err(eyre!("[experimental] Failed to decrypt {}", k));
-                        }
-                        Err(e) => {
-                            debug!(
-                                "[experimental] Age decryption failed for {} but continuing in non-strict mode: {}",
-                                k, e
-                            );
-                            // continue to the next directive
-                            continue;
-                        }
-                    };
-
-                    // Decrypted, so never env-cached, even when `redact = false`.
-                    r.has_uncacheable = true;
-
-                    if resolve_opts.vars {
-                        match options.redact {
-                            Some(false) => {}
-                            Some(true) | None => r.redactions.push(k.clone()),
-                        }
-                        r.vars.insert(k.clone(), (decrypted_v, source.clone()));
-                    } else {
-                        r.env_remove.remove(k);
-                        // Handle redaction for age-encrypted values
-                        // We're already in the EnvDirective::Age match arm, so we know this is an Age directive
-
-                        // For age-encrypted values, we default to redacting for security
-                        // With nullable redact, we can now distinguish between:
-                        // - None: not specified (default for age is to redact for security)
-                        // - Some(true): explicitly redact
-                        // - Some(false): explicitly don't redact
-                        debug!("Age directive {}: redact = {:?}", k, options.redact);
-                        match options.redact {
-                            Some(false) => {
-                                // User explicitly set redact = false - don't redact
-                                debug!(
-                                    "Age directive {}: NOT redacting (explicit redact = false)",
-                                    k
-                                );
-                            }
-                            Some(true) | None => {
-                                // Either explicitly redact or use age default (redact for security)
-                                debug!(
-                                    "Age directive {}: redacting (redact = {:?})",
-                                    k, options.redact
-                                );
-                                r.redactions.push(k.clone());
-                            }
-                        }
-                        env.insert(k.clone(), (decrypted_v, Some(source.clone())));
-                    }
+                EnvDirective::Age { key: ref k, .. } => {
+                    eyre::bail!("age-encrypted env directive `{k}` is not supported");
                 }
                 EnvDirective::Path(input_str, _opts) => {
                     let mut directive_ctx = EnvDirectiveContext {
-                        config,
                         tera_ctx: &mut ctx,
                         tera: &mut tera,
                         results: &mut r,
@@ -623,7 +553,6 @@ impl EnvResults {
                         source: &source,
                         exec_env: &env_vars,
                         config_root: &config_root,
-                        toolset,
                     };
                     let path = Self::path(&mut directive_ctx, input_str).await?;
                     paths.push((path.clone(), source.clone()));
@@ -632,7 +561,6 @@ impl EnvResults {
                 }
                 EnvDirective::File(input, opts) => {
                     let mut directive_ctx = EnvDirectiveContext {
-                        config,
                         tera_ctx: &mut ctx,
                         tera: &mut tera,
                         results: &mut r,
@@ -640,7 +568,6 @@ impl EnvResults {
                         source: &source,
                         exec_env: &env_vars,
                         config_root: &config_root,
-                        toolset,
                     };
                     let files = Self::file(&mut directive_ctx, input, opts.expand).await?;
                     for (f, new_env) in files {
@@ -663,7 +590,6 @@ impl EnvResults {
                 }
                 EnvDirective::Source(input, _opts) => {
                     let mut directive_ctx = EnvDirectiveContext {
-                        config,
                         tera_ctx: &mut ctx,
                         tera: &mut tera,
                         results: &mut r,
@@ -671,7 +597,6 @@ impl EnvResults {
                         source: &source,
                         exec_env: &env_vars,
                         config_root: &config_root,
-                        toolset,
                     };
                     let files = Self::source(&mut directive_ctx, &mut paths, input)?;
                     for (f, new_env) in files {

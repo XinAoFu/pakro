@@ -2,14 +2,12 @@ use eyre::{WrapErr, eyre};
 use indexmap::IndexMap;
 use itertools::Itertools;
 use once_cell::sync::OnceCell;
-use path_absolutize::Absolutize;
 use serde::Deserialize;
 use serde::de::Visitor;
 use serde::{Deserializer, de};
 use std::fmt::{Debug, Formatter};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::Arc;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Mutex, MutexGuard},
@@ -1229,18 +1227,10 @@ impl ConfigFile for PakroToml {
     }
 
     fn plugins(&self) -> eyre::Result<HashMap<String, String>> {
-        self.plugins
-            .clone()
-            .into_iter()
-            .map(|(k, v)| {
-                crate::plugins::PluginType::from_plugin_config(&k)?;
-                if v.starts_with("packslip:") {
-                    eyre::bail!("Packslip plugin archives have been removed: {k}");
-                }
-                let v = self.parse_template(&v)?;
-                Ok((k, resolve_plugin_source_path(&self.path, v)?))
-            })
-            .collect()
+        if let Some((k, _)) = self.plugins.iter().next() {
+            eyre::bail!("external plugins are not supported in pakro: {k}");
+        }
+        Ok(HashMap::new())
     }
 
     fn env_entries(&self) -> eyre::Result<Vec<EnvDirective>> {
@@ -1515,11 +1505,7 @@ impl ConfigFile for PakroToml {
                     // config load — deferring it would leak raw `{{ os() }}`
                     // fragments into consumers that never render again (e.g.
                     // checksum_expr).
-                    let defer_os_arch = matches!(
-                        ba.backend_type(),
-                        crate::backend::backend_type::BackendType::Http
-                            | crate::backend::backend_type::BackendType::S3
-                    );
+                    let defer_os_arch = false;
                     // `install_env` is a typed core option, so it never reaches the
                     // `opts` loop below and its values went to the installer
                     // unrendered — `{{ env.HOME }}` arrived literally, unlike every
@@ -1682,27 +1668,6 @@ impl ConfigFile for PakroToml {
 
     fn doctor_config(&self) -> crate::config::doctor::DoctorConfig {
         self.doctor.clone()
-    }
-}
-
-fn resolve_plugin_source_path(config_path: &Path, source: String) -> eyre::Result<String> {
-    let source_path = Path::new(&source);
-    let is_explicit_relative = matches!(
-        source_path.components().next(),
-        Some(Component::CurDir | Component::ParentDir)
-    );
-    let expanded = file::replace_path(source_path);
-    let path = if expanded.is_absolute() {
-        Some(expanded)
-    } else if is_explicit_relative {
-        Some(config_root::config_root(config_path).join(expanded))
-    } else {
-        None
-    };
-
-    match path {
-        Some(path) => Ok(path.absolutize()?.to_string_lossy().into_owned()),
-        None => Ok(source),
     }
 }
 
@@ -2626,7 +2591,6 @@ fn is_tools_sorted(tools: &IndexMap<BackendArg, PakroTomlToolList>) -> bool {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
@@ -2640,43 +2604,6 @@ mod tests {
     use crate::{config::Config, dirs::CWD};
 
     use super::*;
-
-    #[test]
-    fn test_resolve_plugin_source_path() {
-        let temp = tempfile::tempdir().unwrap();
-        let config_path = temp.path().join("project/pakro.toml");
-        let absolute_plugin = temp.path().join("absolute/plugin");
-        let home_plugin = dirs::HOME.join("plugins/example");
-
-        for (source, expected) in [
-            (
-                absolute_plugin.to_string_lossy().into_owned(),
-                absolute_plugin,
-            ),
-            (
-                "./plugins/example".to_string(),
-                temp.path().join("project/plugins/example"),
-            ),
-            ("../example".to_string(), temp.path().join("example")),
-            ("~/plugins/example".to_string(), home_plugin),
-        ] {
-            assert_eq!(
-                resolve_plugin_source_path(&config_path, source).unwrap(),
-                expected.to_string_lossy()
-            );
-        }
-
-        for source in [
-            "https://github.com/example/plugin.git",
-            "file:///tmp/plugin",
-            "example/plugin",
-        ] {
-            assert_eq!(
-                resolve_plugin_source_path(&config_path, source.to_string()).unwrap(),
-                source
-            );
-        }
-    }
 
     #[tokio::test]
     async fn test_fixture() {

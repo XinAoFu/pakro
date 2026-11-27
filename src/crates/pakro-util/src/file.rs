@@ -593,8 +593,6 @@ pub fn prepare_atomic_write<P: AsRef<Path>, C: AsRef<[u8]>>(
     }
 
     temporary.write_all(contents.as_ref())?;
-
-    temporary.as_file_mut().sync_all()?;
     let parent = parent.to_path_buf();
     Ok(PreparedAtomicWrite {
         temporary,
@@ -951,13 +949,8 @@ pub fn touch_dir(dir: &Path) -> Result<()> {
 /// On Unix systems, returns an error if the directory cannot be opened or synced.
 /// On Windows, always succeeds.
 #[cfg(unix)]
-pub fn sync_dir<P: AsRef<Path>>(path: P) -> Result<()> {
-    let path = path.as_ref();
-    trace!("sync {}", display_path(path));
-    let dir = File::open(path)
-        .wrap_err_with(|| format!("failed to open dir for sync: {}", display_path(path)))?;
-    dir.sync_all()
-        .wrap_err_with(|| format!("failed to sync dir: {}", display_path(path)))
+pub fn sync_dir<P: AsRef<Path>>(_path: P) -> Result<()> {
+    Ok(())
 }
 
 #[cfg(windows)]

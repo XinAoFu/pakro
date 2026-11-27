@@ -19,6 +19,7 @@ pub(crate) struct NativeArchive {
 }
 
 impl NativeArchive {
+    #[cfg(test)]
     pub(crate) fn from_reader<R: Read>(
         mut reader: R,
         filename: impl Into<String>,

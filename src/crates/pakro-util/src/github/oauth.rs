@@ -528,7 +528,6 @@ fn write_cache(cache: &TokenCache) -> Result<()> {
             .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     tmp.write_all(content.as_bytes())?;
-    tmp.as_file_mut().sync_all()?;
     persist_cache_tmp(tmp, &path)?;
     Ok(())
 }

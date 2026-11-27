@@ -10,15 +10,11 @@ use std::path::Component;
 
 pub(crate) struct CapturedReadOnlyFile {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) sha256: [u8; 32],
     pub(crate) io: ReadOnlyIo,
 }
 
 pub(crate) struct ReadOnlyIo {
     namespace: Namespace,
-    pin: PinnedFile,
-    limits: ReadOnlyFileLimits,
-    deadline: Instant,
 }
 impl ReadOnlyIo {
     /// The real target this observation resolved and pinned, recorded at
@@ -26,36 +22,10 @@ impl ReadOnlyIo {
     pub(crate) fn resolved_target(&self) -> PathBuf {
         self.namespace.parent.path.join(&self.namespace.name)
     }
-    pub(crate) fn recheck(&self, bytes: &[u8], sha256: &[u8; 32]) -> ReadOnlyFileResult<()> {
-        clock(self.deadline)?;
-        self.namespace.check(self.deadline)?;
-        unchanged_pin(&self.pin)?;
-        let (current, pin) = read_entry_with_policy(
-            &self.namespace.parent,
-            &self.namespace.name,
-            self.limits.max_bytes,
-            self.deadline,
-            EntryReadPolicy::ReadOnly,
-        )
-        .map_err(|error| read_error(error, self.deadline))?
-        .ok_or(ReadOnlyFileError::Changed)?;
-        if pin.observed != self.pin.observed || current != bytes {
-            return Err(ReadOnlyFileError::Changed);
-        }
-        let digest = observed_sha256(&current, self.deadline)
-            .map_err(|error| read_error(error, self.deadline))?;
-        if &digest != sha256 {
-            return Err(ReadOnlyFileError::Changed);
-        }
-        unchanged_pin(&self.pin)?;
-        self.namespace.check(self.deadline)?;
-        clock(self.deadline)
-    }
 }
 
 pub(crate) struct ReadOnlyPathIo {
     namespace: Namespace,
-    deadline: Instant,
 }
 impl ReadOnlyPathIo {
     pub(crate) fn open(
@@ -68,16 +38,10 @@ impl ReadOnlyPathIo {
         let namespace =
             Namespace::resolve(path, limits, deadline, NamespacePurpose::DirectoryOrMissing)?;
         namespace.check(deadline)?;
-        Ok(Self {
-            namespace,
-            deadline,
-        })
+        Ok(Self { namespace })
     }
     pub(crate) fn exists(&self) -> bool {
         !matches!(self.namespace.terminal, NamespaceTerminal::Missing)
-    }
-    pub(crate) fn recheck(&self) -> ReadOnlyFileResult<()> {
-        self.namespace.check(self.deadline)
     }
 }
 
@@ -133,19 +97,10 @@ pub(crate) fn capture_with_hook(
     after_bytes();
     unchanged_pin(&pin)?;
     namespace.check(deadline)?;
-    let sha256 = observed_sha256(&bytes, deadline).map_err(|error| read_error(error, deadline))?;
-    unchanged_pin(&pin)?;
-    namespace.check(deadline)?;
     clock(deadline)?;
     Ok(CapturedReadOnlyFile {
         bytes,
-        sha256,
-        io: ReadOnlyIo {
-            namespace,
-            pin,
-            limits,
-            deadline,
-        },
+        io: ReadOnlyIo { namespace },
     })
 }
 

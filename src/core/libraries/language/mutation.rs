@@ -16,7 +16,6 @@ pub(crate) enum LegacyMutation {
     Uninstall,
     Purge,
     DelayedCleanup,
-    SystemPublish,
 }
 
 /// Rejects a legacy mutation before any effect when its target belongs to

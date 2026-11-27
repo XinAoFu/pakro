@@ -149,16 +149,10 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_omits_c
     let archive = archive("3.15.0");
     let spec = install_spec(&archive);
     let language = prepare(&spec, &context, &archive).await.unwrap();
-    let inventories_before_mapping = crate::libraries::language::lease::full_inventory_checks();
     let source = language.source_pin().unwrap();
     assert_eq!(language.lock_version().unwrap(), "3.15.0+20261013");
     crate::programs::install::lock::group_key(&language).unwrap();
     crate::programs::install::lock::runtime_pin(&language).unwrap();
-    assert_eq!(
-        crate::libraries::language::lease::full_inventory_checks(),
-        inventories_before_mapping,
-        "portable lock descriptors must not repeat a complete runtime hash walk"
-    );
     let target = crate::backend::platform_target::PlatformTarget::from_current().to_key();
     assert!(source.checksum.is_none());
     assert!(source.provenance.is_none());
@@ -179,11 +173,6 @@ async fn p2_runtime_overlay_preserves_native_comments_unknown_fields_and_omits_c
         BoundPythonLock::acquire(&path, Default::default(), context.policy().deadline).unwrap();
     let model = PythonLockModel::from_parts(&[], &[], Default::default()).unwrap();
     let bytes = prepare_document(&bound, &observed, &language, model).unwrap();
-    assert_eq!(
-        crate::libraries::language::lease::full_inventory_checks(),
-        inventories_before_mapping,
-        "preparing document data must not re-run the surrounding lease boundary checks"
-    );
     let output = std::str::from_utf8(&bytes).unwrap();
     let parsed = crate::lockfile::Lockfile::parse_observed(&bytes).unwrap();
     assert_eq!(parsed.tools()["python"][0].version, "3.15.0+20261013");

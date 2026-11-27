@@ -16,7 +16,6 @@ use tokio::sync::RwLockReadGuard;
 use xx::regex;
 
 pub mod oauth;
-pub mod sigstore;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GithubRelease {

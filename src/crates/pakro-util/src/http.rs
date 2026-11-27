@@ -398,7 +398,6 @@ impl PartialDownload {
         let mut temp = tempfile::NamedTempFile::with_prefix_in(DOWNLOAD_STATE_PREFIX, parent)
             .map_err(|err| io_error(err, "failed to create the download state file", &temp_name))?;
         serde_json::to_writer(&mut temp, state)?;
-        temp.as_file_mut().sync_all()?;
         temp.persist(&self.state_path).map_err(|err| {
             io_error(
                 err.error,
@@ -1341,7 +1340,6 @@ impl Client {
             // survived depended on when the background flush happened to land.
             let persisted = async {
                 file.shutdown().await?;
-                file.sync_all().await?;
                 Ok::<_, Report>(())
             }
             .await;
@@ -1520,42 +1518,6 @@ impl Client {
     ) -> Result<Response> {
         let original_url = url.clone();
         crate::resolve_progress::fetching(&url);
-        #[cfg(unix)]
-        if let Some(socket) = github_relay_socket(&url) {
-            let response = crate::github_relay::unix::request(
-                std::path::Path::new(&socket),
-                method,
-                &url,
-                headers,
-            )
-            .await?;
-            // This path returns before the GitHub 403 handling below, so without
-            // this a relayed rate limit stays a bare status error that
-            // `is_transient` calls deterministic and never retries. The relay
-            // authenticates upstream itself, so report auth from the headers we
-            // sent rather than claiming a token we do not hold. If the adapter
-            // does not forward the rate-limit headers this simply does not
-            // match, leaving the previous behaviour.
-            if options.error_for_status
-                && is_github_forbidden(&url, &response)
-                && is_github_rate_limited(&response)
-            {
-                let status_error = response
-                    .error_for_status_ref()
-                    .expect_err("403 response should be an error");
-                let used_github_token = headers.contains_key(AUTHORIZATION);
-                let rate_limit = github_rate_limit_summary(&response);
-                let body = read_bounded_error_body(response, self.timeout).await;
-                return Err(github_forbidden_report(
-                    status_error,
-                    used_github_token,
-                    rate_limit,
-                    true,
-                    &body,
-                ));
-            }
-            return options.check_response(response);
-        }
         apply_url_replacements(&mut url);
         crate::resolve_progress::fetching(&url);
         let host_key = http_host_key(&url);

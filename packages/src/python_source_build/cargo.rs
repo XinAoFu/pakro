@@ -245,8 +245,11 @@ struct LockedPackage {
 #[derive(Debug, Clone)]
 pub(crate) struct CargoBuildInputs {
     pub cargo_root: PathBuf,
+    #[cfg(test)]
     pub manifest_path: PathBuf,
+    #[cfg(test)]
     pub lock_digest: [u8; 32],
+    #[cfg(test)]
     pub inputs_digest: [u8; 32],
     source_root: PathBuf,
     crates: Vec<CrateInput>,
@@ -331,19 +334,7 @@ fn dependency_paths(
 }
 
 impl CargoBuildInputs {
-    pub(crate) fn constrain_workspace(&mut self, bytes: u64, entries: usize) -> Result<()> {
-        ensure!(
-            bytes > 0 && entries > 0,
-            "Cargo remaining workspace budget is empty"
-        );
-        self.limits.max_workspace_bytes = self.limits.max_workspace_bytes.min(bytes);
-        self.limits.max_workspace_entries = self.limits.max_workspace_entries.min(entries);
-        Ok(())
-    }
-
-    pub(crate) fn source_root(&self) -> &Path {
-        &self.source_root
-    }
+    #[cfg(test)]
     pub(crate) fn manifest_relative(&self) -> &Path {
         self.manifest_path
             .strip_prefix(&self.source_root)
@@ -868,8 +859,11 @@ impl CargoBuildInputs {
         ))?);
         Ok(Some(Self {
             cargo_root,
+            #[cfg(test)]
             manifest_path: selected,
+            #[cfg(test)]
             lock_digest,
+            #[cfg(test)]
             inputs_digest: digest.finalize().into(),
             source_root: root,
             crates,

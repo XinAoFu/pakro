@@ -40,7 +40,7 @@ use crate::tera::take_tera_accessed_files;
 use crate::toolset::env_cache::{CachedNonToolEnv, compute_settings_hash, get_file_mtime};
 use crate::toolset::{
     ResolveOptions, ResolvedToolOptions, ToolOptions, ToolRequestSet, ToolRequestSetBuilder,
-    ToolSource, ToolVersion, ToolVersionOptions, Toolset, install_state,
+    ToolSource, ToolVersion, ToolVersionOptions, Toolset,
 };
 use crate::ui::style;
 use crate::version;
@@ -58,7 +58,6 @@ pub mod tracking;
 use crate::env_diff::EnvMap;
 use crate::hook_env::WatchFilePattern;
 use crate::hooks::Hook;
-use crate::plugins::PluginType;
 use crate::tera::BASE_CONTEXT;
 use crate::wildcard::Wildcard;
 pub use command_wrapper::CommandWrapper;
@@ -1468,13 +1467,6 @@ impl Config {
 
         time!("load done");
 
-        measure!("config::load install_state", {
-            for plugin in config.repo_urls.keys() {
-                let (plugin_type, plugin) = PluginType::from_plugin_config(plugin)?;
-                install_state::add_plugin(plugin, plugin_type).await?;
-            }
-        });
-
         measure!("config::load remove_aliased_tools", {
             for short in config
                 .all_aliases
@@ -1692,10 +1684,6 @@ impl Config {
             })
     }
 
-    pub(crate) fn is_monorepo(&self) -> bool {
-        find_monorepo_root(&self.config_files).is_some()
-    }
-
     pub fn monorepo_root(&self) -> Option<PathBuf> {
         find_monorepo_root(&self.config_files)
     }
@@ -1905,15 +1893,12 @@ impl Config {
             let min = style::eyellow(required);
             let cur = style::eyellow(cur);
             let msg = format!("pakro version {min} is required, but you are using {cur}");
-            bail!(crate::upgrade_hint::append_self_update_instructions(msg));
+            bail!("{msg}");
         } else if let Some(recommended) = spec.soft_violation(cur) {
             let min = style::eyellow(recommended);
             let cur = style::eyellow(cur);
             let msg = format!("pakro version {min} is recommended, but you are using {cur}");
-            warn!(
-                "{}",
-                crate::upgrade_hint::append_self_update_instructions(msg)
-            );
+            warn!("{msg}");
         }
         Ok(())
     }
@@ -2192,20 +2177,6 @@ impl Config {
             .cloned()
             .collect()
     }
-    /// Register values that must never reach a log line.
-    ///
-    /// Every log record is redacted through this (see `src/logger.rs`), so a
-    /// secret registered here is scrubbed from the terminal, `PAKRO_LOG_FILE`,
-    /// and the command lines `CmdLineRunner` debug-logs, without each call site
-    /// having to remember.
-    ///
-    /// Append-only for the same reason as `add_redactions_excluding`: removing a
-    /// value could expose a different key that happens to share it.
-    pub(crate) fn add_redactions(&self, values: impl IntoIterator<Item = String>) {
-        let mut r = _REDACTOR.lock().unwrap();
-        *r = r.with_additional(values);
-    }
-
     pub(crate) fn add_redactions_excluding(
         &self,
         redactions: impl IntoIterator<Item = String>,
@@ -2224,11 +2195,6 @@ impl Config {
                 .collect::<Vec<_>>()
         });
         *r = r.with_additional(new_redactions);
-    }
-
-    /// Get the current redaction patterns.
-    pub(crate) fn redactions(&self) -> Arc<IndexSet<String>> {
-        _REDACTOR.lock().unwrap().patterns_arc()
     }
 
     /// Redact sensitive values from a string using Aho-Corasick for efficiency.
@@ -2281,7 +2247,6 @@ fn find_monorepo_root(config_files: &ConfigMap) -> Option<PathBuf> {
 #[derive(Clone)]
 struct ResolvedMonorepoConfig {
     root: PathBuf,
-    root_config: Arc<dyn ConfigFile>,
     monorepo_source: Arc<dyn ConfigFile>,
     monorepo: MonorepoConfig,
 }
@@ -2424,7 +2389,6 @@ fn resolve_monorepo_config_at_root(
 
     Some(ResolvedMonorepoConfig {
         root: root.to_path_buf(),
-        root_config,
         monorepo_source,
         monorepo,
     })
@@ -2666,19 +2630,6 @@ static TOML_CONFIG_FILENAMES: Lazy<Vec<String>> = Lazy::new(|| {
         .iter()
         .filter(|s| s.ends_with(".toml"))
         .map(|s| s.to_string())
-        .collect()
-});
-static TOML_CONFIG_MATCHERS: Lazy<Vec<globset::GlobMatcher>> = Lazy::new(|| {
-    TOML_CONFIG_FILENAMES
-        .iter()
-        .filter_map(|pattern| {
-            globset::GlobBuilder::new(pattern)
-                .literal_separator(true)
-                .build()
-                .map_err(|e| warn!("failed to compile config glob pattern {pattern}: {e}"))
-                .ok()
-                .map(|glob| glob.compile_matcher())
-        })
         .collect()
 });
 pub static ALL_CONFIG_FILES: Lazy<IndexSet<PathBuf>> = Lazy::new(|| {
@@ -4027,18 +3978,10 @@ fn plugin_entry_to_url(entry: &str) -> String {
 }
 
 fn load_plugins(config_files: &ConfigMap) -> Result<HashMap<String, String>> {
-    let mut plugins = HashMap::new();
     for config_file in config_files.values() {
-        for (plugin, url) in config_file.plugins()? {
-            PluginType::from_plugin_config(&plugin)?;
-            if url.starts_with("packslip:") {
-                bail!("Packslip plugin archives have been removed: {plugin}");
-            }
-            plugins.insert(plugin.clone(), url.clone());
-        }
+        let _ = config_file.plugins()?;
     }
-    trace!("load_plugins: {}", plugins.len());
-    Ok(plugins)
+    Ok(HashMap::new())
 }
 
 pub(crate) async fn resolve_vars_from_config_files(

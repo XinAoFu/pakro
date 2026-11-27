@@ -87,8 +87,11 @@ pub(crate) struct CheckedEdge {
 }
 #[derive(Debug)]
 pub(crate) struct GraphMarkerWarnings {
+    #[allow(dead_code)]
     pub owner: Option<CandidateKey>,
+    #[allow(dead_code)]
     pub declaration: usize,
+    #[allow(dead_code)]
     pub warnings: Vec<PythonMarkerWarning>,
 }
 #[derive(Debug)]
@@ -132,6 +135,7 @@ pub(crate) enum GraphCheckError {
 #[derive(Clone, Copy)]
 pub(crate) enum RootMarkerScopes<'a> {
     Uniform(PythonMarkerScope<'a>),
+    #[cfg(test)]
     PerDeclaration(&'a [PythonMarkerScope<'a>]),
     OwnedDeclarations(&'a [OwnedRootMarkerScope]),
 }
@@ -143,6 +147,7 @@ impl<'a> RootMarkerScopes<'a> {
     ) -> Result<T, GraphCheckError> {
         match self {
             Self::Uniform(scope) => Ok(use_scope(scope)),
+            #[cfg(test)]
             Self::PerDeclaration(scopes) => scopes
                 .get(index)
                 .copied()
@@ -177,7 +182,9 @@ impl<'a> RootMarkerScopes<'a> {
         }
         let scopes = match &self {
             Self::Uniform(scope) => std::slice::from_ref(scope),
+            #[cfg(test)]
             Self::PerDeclaration(scopes) if scopes.len() == roots => scopes,
+            #[cfg(test)]
             Self::PerDeclaration(_) => return Err(GraphCheckError::InvalidInput),
             Self::OwnedDeclarations(_) => unreachable!(),
         };
@@ -292,6 +299,7 @@ pub(crate) fn derive_graph(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn check_graph(
     roots: &[PythonRequirementSyntax],
     nodes: &[GraphNodeObservation<'_>],

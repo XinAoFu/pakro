@@ -4,13 +4,9 @@ use crate::libraries::project::repository::ProjectRepository;
 use crate::libraries::reclaim::{self, ReclaimId, ReclaimMode};
 use crate::programs::OperationContext;
 use eyre::{Result, ensure};
-use pakro_store::control::{ControlLimits, ControlNamespace, ReadStore, WriterControl};
+use pakro_store::control::{ControlLimits, ControlNamespace, ReadStore};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-fn project_references(context: &OperationContext, target: [u8; 32]) -> Result<BTreeSet<String>> {
-    let repository = ProjectRepository::open_readonly(context)?;
-    project_references_from_snapshot(context, target, &repository)
-}
 fn project_references_from_snapshot(
     context: &OperationContext,
     target: [u8; 32],
@@ -141,10 +137,6 @@ fn retained_language_references(
     Ok(users)
 }
 
-pub(crate) fn references(context: &OperationContext, target: [u8; 32]) -> Result<Vec<String>> {
-    let repository = ProjectRepository::open_readonly(context)?;
-    references_with_project_snapshot(context, target, &repository)
-}
 /// Inventory rows use one committed catalog rather than combining a
 /// project's old and new selections across separate per-object reads.
 pub(crate) fn references_with_project_snapshot(
@@ -193,54 +185,6 @@ pub(crate) fn references_with_project_snapshot(
         users.extend(retained_references(context, target, snapshots, &store)?);
     }
     Ok(users.into_iter().collect())
-}
-
-/// Reuses the caller's already held packages catalog EX. Opening that same
-/// catalog through a second fd here would self-deadlock.
-pub(crate) fn ensure_unreferenced_with_package_control(
-    context: &OperationContext,
-    target: [u8; 32],
-    control: &WriterControl<'_>,
-) -> Result<()> {
-    let mut users = project_references(context, target)?;
-    let mut snapshots = Vec::new();
-    let mut bytes_read = 0usize;
-    for name in control.list_names(ControlNamespace::Catalog, 65536, 8 * 1024 * 1024)? {
-        if !name.starts_with("package-") && !name.starts_with("layout-") {
-            continue;
-        }
-        context.checkpoint()?;
-        let snapshot = control
-            .read(ControlNamespace::Catalog, &name)?
-            .ok_or_else(|| eyre::eyre!("retained content disappeared under catalog protection"))?;
-        bytes_read = bytes_read
-            .checked_add(snapshot.bytes().len())
-            .filter(|total| *total <= 64 * 1024 * 1024)
-            .ok_or_else(|| eyre::eyre!("reference query byte budget exceeded"))?;
-        snapshots.push((name, snapshot.bytes().to_owned()));
-    }
-    users.extend(retained_references(
-        context,
-        target,
-        snapshots,
-        control.root_handle(),
-    )?);
-    ensure!(
-        users.is_empty(),
-        "object is still referenced:\n{}",
-        users.into_iter().collect::<Vec<_>>().join("\n")
-    );
-    Ok(())
-}
-
-pub(crate) fn ensure_unreferenced(context: &OperationContext, target: [u8; 32]) -> Result<()> {
-    let users = references(context, target)?;
-    ensure!(
-        users.is_empty(),
-        "object is still referenced:\n{}",
-        users.join("\n")
-    );
-    Ok(())
 }
 
 /// A typed, definite reference refusal, distinct from unknown/damaged facts.
@@ -347,11 +291,6 @@ pub(crate) fn cleanup_retired(
     for pending in crate::programs::shared::lock_transaction::pending_protections(context)? {
         protected.extend(pending.references);
     }
-    protected.extend(
-        crate::libraries::language::recovery::pending_protections(context)?
-            .into_iter()
-            .map(|pending| pending.language),
-    );
     for pending in reclaim::pending(context)? {
         for (id, edges) in pending.members {
             if !removed.contains(&id) {

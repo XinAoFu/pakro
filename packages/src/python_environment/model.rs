@@ -12,7 +12,7 @@ pub(crate) use codec::CatalogCodecLimits;
 
 #[path = "model/native_build.rs"]
 mod native_build;
-pub(crate) use native_build::{MAX_NATIVE_JSON_BYTES, NativeProgramRecord, NativeSdkRecord, NativeToolchainRecord};
+pub(crate) use native_build::{MAX_NATIVE_JSON_BYTES, NativeProgramRecord, NativeToolchainRecord};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ModelLimits {
@@ -293,31 +293,6 @@ impl PackageGraphNode {
         );
         Ok(pin)
     }
-    pub(crate) fn source_build_input(&self) -> Result<SourceBuildInput> {
-        let pin = self.content_pin()?;
-        let (output_filename, output_size) = self
-            .pin
-            .build
-            .as_ref()
-            .map_or((self.pin.filename.as_str(), self.pin.size), |build| {
-                (build.output_filename.as_str(), build.output_size)
-            });
-        Ok(SourceBuildInput {
-            name: self.name.clone(),
-            version: self.version.clone(),
-            source_pin: self.source_pin.clone(),
-            registry: self.pin.registry.clone(),
-            base: self.pin.base,
-            source_filename: self.pin.filename.clone(),
-            source_digest: pin.digest().to_string(),
-            source_size: pin.size(),
-            source_is_sdist: self.pin.build.is_some(),
-            advertised: self.pin.advertised,
-            output_filename: output_filename.to_owned(),
-            output_digest: self.artifact.clone(),
-            output_size,
-        })
-    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -596,6 +571,7 @@ impl GenerationRecord {
     pub(crate) fn graph(&self) -> &[u8; 32] {
         &self.graph
     }
+    #[cfg(test)]
     pub(crate) fn receipt(&self) -> &[u8; 32] {
         &self.receipt
     }
@@ -821,6 +797,7 @@ impl CatalogModel {
             .get(layout)
             .and_then(|allocation| self.generations.get(allocation))
     }
+    #[cfg(test)]
     pub(crate) fn applied_stamp(&self, transaction: Uuid) -> Option<SelectionStamp> {
         let change = self.transactions.get(&transaction)?;
         Some(SelectionStamp {
@@ -836,6 +813,7 @@ impl CatalogModel {
     pub(crate) fn generation(&self, allocation: &str) -> Option<&GenerationRecord> {
         self.generations.get(allocation)
     }
+    #[cfg(test)]
     pub(crate) fn applied_transaction(
         &self,
         transaction: Uuid,
@@ -954,6 +932,7 @@ impl CatalogModel {
             .filter(|allocation| !selected.contains(allocation))
             .collect()
     }
+    #[cfg(test)]
     pub(crate) fn protecting_references(&self) -> BTreeSet<InputReference> {
         // A retired record still protects its inputs until actual lease-aware
         // filesystem cleanup succeeds and the catalog forgets that record.

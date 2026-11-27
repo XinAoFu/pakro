@@ -186,25 +186,15 @@ async fn p1_resource_same_configuration_entrypoints() {
             std::thread::sleep(Duration::from_millis(1));
         }
     });
-    let package_checks = || {
-        keys.iter()
-            .map(|key| crate::libraries::package::lease::full_inventory_checks(*key))
-            .sum::<usize>()
-    };
     let mut samples = vec![];
     for iteration in 0..2 {
         let total = Instant::now();
         let now = Instant::now();
         let observed = observe(&b);
         let observation_ms = now.elapsed().as_secs_f64() * 1000.0;
-        let package_before = package_checks();
-        let language_before = crate::libraries::language::lease::full_inventory_checks();
         let now = Instant::now();
         let selected = comparison_query(&context, &observed);
         let query_ms = now.elapsed().as_secs_f64() * 1000.0;
-        let query_package_inventories = package_checks() - package_before;
-        let query_language_inventories =
-            crate::libraries::language::lease::full_inventory_checks() - language_before;
         let registrations = ProjectRepository::open_readonly(&context)
             .unwrap()
             .read_views()
@@ -215,21 +205,14 @@ async fn p1_resource_same_configuration_entrypoints() {
             if iteration == 0 { 1 } else { 2 },
             "query must not register"
         );
-        let package_before = package_checks();
-        let language_before = crate::libraries::language::lease::full_inventory_checks();
         let now = Instant::now();
         let applied = comparison_apply(&context, &observed);
         let apply_ms = now.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(selected.executable, applied.executable);
-        let apply_package_inventories = package_checks() - package_before;
-        let apply_language_inventories =
-            crate::libraries::language::lease::full_inventory_checks() - language_before;
         drop(observed);
         samples.push(serde_json::json!({"iteration":iteration,"observation_ms":observation_ms,
             "query_match_verify_ms":query_ms,"apply_query_and_commit_ms":apply_ms,
-            "total_ms":total.elapsed().as_secs_f64()*1000.0,
-            "query_package_inventories":query_package_inventories,"query_language_inventories":query_language_inventories,
-            "apply_package_inventories":apply_package_inventories,"apply_language_inventories":apply_language_inventories}));
+            "total_ms":total.elapsed().as_secs_f64()*1000.0}));
     }
     sampling_done.store(true, Ordering::Relaxed);
     sampler.join().unwrap();

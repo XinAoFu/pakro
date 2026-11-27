@@ -19,7 +19,7 @@ impl Shell for Zsh {
         let flags = opts.flags;
 
         let exe = exe.to_string_lossy();
-        let exe = escape(crate::windows_posix::executable_for_shell(&exe));
+        let exe = escape(exe);
         let mut out = String::new();
 
         out.push_str(&shell::build_deactivation_script(self));

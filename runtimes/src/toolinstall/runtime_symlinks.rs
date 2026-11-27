@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::backend::Backend;
-#[cfg(unix)]
-use crate::config::SettingsExt;
 use crate::config::{Alias, Config};
 use crate::plugins::VERSION_REGEX;
 use crate::semver::split_version_prefix;
@@ -538,22 +536,37 @@ mod tests {
                 unreachable!("runtime symlink fixtures never install a tool")
             }
         }
-        Arc::new(PrereleaseBackend(
-            crate::backend::cargo::test_backend("happy", None)
-                .ba()
-                .clone(),
-        ))
+        Arc::new(PrereleaseBackend(Arc::new(crate::args::BackendArg::new(
+            "happy".into(),
+            Some("core:python".into()),
+        ))))
     }
 
-    /// A backend whose name no other test shares. The incomplete marker lives
-    /// in the cache dir every test process shares, keyed by the tool's name, so
-    /// a fixed name would leak one test's marker into another.
     fn unique_backend(temp_dir: &tempfile::TempDir) -> Arc<dyn Backend> {
         let suffix = temp_dir.path().file_name().unwrap().to_string_lossy();
-        Arc::new(crate::backend::cargo::test_backend(
-            &format!("happy{suffix}"),
-            None,
-        ))
+        let ba = crate::args::BackendArg::new(format!("happy{suffix}"), Some("core:python".into()));
+        #[derive(Debug)]
+        struct UniqueBackend(Arc<crate::args::BackendArg>);
+        #[async_trait::async_trait]
+        impl Backend for UniqueBackend {
+            fn ba(&self) -> &Arc<crate::args::BackendArg> {
+                &self.0
+            }
+            async fn _list_remote_versions(
+                &self,
+                _config: &Arc<Config>,
+            ) -> Result<Vec<crate::backend::VersionInfo>> {
+                unreachable!()
+            }
+            async fn install_version_(
+                &self,
+                _ctx: &crate::install_context::InstallContext,
+                _tv: crate::toolset::ToolVersion,
+            ) -> Result<crate::toolset::ToolVersion> {
+                unreachable!()
+            }
+        }
+        Arc::new(UniqueBackend(Arc::new(ba)))
     }
 
     /// Removes the markers [`interrupted_install`] wrote when the test ends.

@@ -3,6 +3,7 @@
 
 use super::super::lock_model::LockModelError;
 use super::{BoundPythonLock, LockModelLimits, PythonLockModel};
+#[cfg(test)]
 use sha2::{Digest as _, Sha256};
 use std::fmt::Write as _;
 use thiserror::Error;
@@ -25,17 +26,21 @@ pub(crate) enum LockDocumentError {
 
 pub(crate) struct PreparedPythonLockDocument<'lock> {
     owner: &'lock BoundPythonLock,
+    #[cfg(test)]
     model: PythonLockModel,
     bytes: Vec<u8>,
+    #[cfg(test)]
     sha256: [u8; 32],
 }
 impl PreparedPythonLockDocument<'_> {
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+    #[cfg(test)]
     pub(crate) fn sha256(&self) -> &[u8; 32] {
         &self.sha256
     }
+    #[cfg(test)]
     pub(crate) fn model(&self) -> &PythonLockModel {
         &self.model
     }
@@ -128,13 +133,16 @@ fn prepare_with_finish(
     if checked.as_ref() != Some(&model) {
         return Err(LockDocumentError::Encoding);
     }
+    #[cfg(test)]
     let sha256 = Sha256::digest(&output.bytes).into();
     finish();
     owner.recheck().map_err(|_| LockDocumentError::Revoked)?;
     Ok(PreparedPythonLockDocument {
         owner,
+        #[cfg(test)]
         model,
         bytes: output.bytes,
+        #[cfg(test)]
         sha256,
     })
 }

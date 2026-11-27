@@ -22,7 +22,7 @@ use super::python_wheel_source::InspectedWheelArchive;
 
 mod materialize;
 pub(crate) use materialize::{
-    MaterializedWheelDirectory, MaterializedWheelFile, WheelMaterializationReceipt,
+    WheelMaterializationReceipt,
     materialize_wheel_graph,
 };
 
@@ -130,6 +130,7 @@ impl PreparedWheelGraph {
     pub(crate) fn plan(&self) -> &WheelGraphPlan {
         self.complete.plan()
     }
+    #[cfg(test)]
     pub(crate) fn sources(&self) -> &[PreparedWheelSource] {
         &self.sources
     }

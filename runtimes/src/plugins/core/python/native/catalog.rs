@@ -336,6 +336,7 @@ impl RuntimeCatalog {
         })
     }
 
+    #[cfg(test)]
     fn cache_path(
         &self,
         distribution: RuntimeDistribution,
@@ -471,10 +472,6 @@ impl RuntimeCatalog {
                 .flush()
                 .map_err(|_| eyre::eyre!("Python runtime catalog cache write failed"))?;
         }
-        temporary
-            .as_file()
-            .sync_all()
-            .map_err(|_| eyre::eyre!("Python runtime catalog cache write failed"))?;
         temporary
             .persist(path)
             .map_err(|_| eyre::eyre!("Python runtime catalog cache could not be published"))?;

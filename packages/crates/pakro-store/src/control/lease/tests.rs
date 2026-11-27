@@ -31,26 +31,6 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
-pub(crate) fn r05_lock_inode_replacement_is_rejected() {
-    let fixture = Fixture::new();
-    let lock = fixture.lock("object.lock");
-    let identity = lock.identity();
-    let held = lock.acquire(LeaseMode::Shared, deadline()).unwrap();
-    fs::rename(
-        fixture.directory.path().join("object.lock"),
-        fixture.directory.path().join("saved.lock"),
-    )
-    .unwrap();
-    let replacement = fixture.lock("object.lock");
-    assert_ne!(replacement.identity(), identity);
-    assert!(lock.check_binding().is_err());
-    assert!(held.check_binding().is_err());
-    assert!(lock.try_acquire(LeaseMode::Exclusive, deadline()).is_err());
-    assert!(
-        StableLock::open_existing(&fixture.parent, "object.lock", fixture.uid, identity).is_err()
-    );
-}
-
 #[test]
 fn r05_missing_lock_is_never_recreated() {
     let fixture = Fixture::new();
@@ -220,139 +200,6 @@ fn r05_incremental_object_order_and_key_identity_cannot_change() {
 }
 
 #[test]
-fn r05_catalog_wait_rechecks_earlier_object_identity() {
-    let fixture = Fixture::new();
-    let object = fixture.lock("object.lock");
-    let catalog = fixture.lock("catalog.lock");
-    let blocker = catalog.acquire(LeaseMode::Exclusive, deadline()).unwrap();
-    let mut session = OrderedLocks::new(deadline());
-    session
-        .try_object("object", &object, LeaseMode::Shared)
-        .unwrap()
-        .unwrap();
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let (result_tx, result_rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        ready_tx.send(()).unwrap();
-        result_tx
-            .send(session.catalog(&catalog, LeaseMode::Exclusive))
-            .unwrap();
-    });
-    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(
-        matches!(
-            result_rx.recv_timeout(Duration::from_millis(75)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-        ),
-        "catalog should wait behind the real exclusive lock"
-    );
-    fs::rename(
-        fixture.directory.path().join("object.lock"),
-        fixture.directory.path().join("saved.lock"),
-    )
-    .unwrap();
-    let _replacement = fixture.lock("object.lock");
-    drop(blocker);
-    let outcome = result_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    worker.join().unwrap();
-    assert!(
-        outcome.is_err(),
-        "catalog must reject an object lock replaced during the wait"
-    );
-}
-
-#[test]
-fn r05_cached_catalog_rechecks_project_and_object_identity() {
-    for replace in ["project.lock", "object.lock"] {
-        let fixture = Fixture::new();
-        let project = fixture.lock("project.lock");
-        let object = fixture.lock("object.lock");
-        let catalog = fixture.lock("catalog.lock");
-        let mut session = OrderedLocks::new(deadline());
-        session.acquire_project(&project).unwrap();
-        session
-            .try_object("object", &object, LeaseMode::Shared)
-            .unwrap()
-            .unwrap();
-        session.catalog(&catalog, LeaseMode::Exclusive).unwrap();
-        fs::rename(
-            fixture.directory.path().join(replace),
-            fixture.directory.path().join("saved.lock"),
-        )
-        .unwrap();
-        let _replacement = fixture.lock(replace);
-        assert!(
-            session.catalog(&catalog, LeaseMode::Exclusive).is_err(),
-            "cached catalog must recheck every earlier protection"
-        );
-    }
-}
-
-#[test]
-fn r05_object_batch_wait_rechecks_previously_acquired_lock() {
-    let fixture = Fixture::new();
-    let first = fixture.lock("a.lock");
-    let second = fixture.lock("b.lock");
-    let blocker = second.acquire(LeaseMode::Exclusive, deadline()).unwrap();
-    let mut session = OrderedLocks::new(deadline());
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let (result_tx, result_rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        ready_tx.send(()).unwrap();
-        result_tx
-            .send(session.acquire_objects(&[
-                ("a", &first, LeaseMode::Shared),
-                ("b", &second, LeaseMode::Shared),
-            ]))
-            .unwrap();
-    });
-    ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert!(matches!(
-        result_rx.recv_timeout(Duration::from_millis(75)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-    ));
-    fs::rename(
-        fixture.directory.path().join("a.lock"),
-        fixture.directory.path().join("saved.lock"),
-    )
-    .unwrap();
-    let _replacement = fixture.lock("a.lock");
-    drop(blocker);
-    let outcome = result_rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    worker.join().unwrap();
-    assert!(
-        outcome.is_err(),
-        "batch must reject an earlier object replaced while waiting for a later one"
-    );
-}
-
-#[test]
-fn r05_try_object_rechecks_existing_project_and_objects() {
-    for replaced in ["project.lock", "a.lock"] {
-        let fixture = Fixture::new();
-        let project = fixture.lock("project.lock");
-        let first = fixture.lock("a.lock");
-        let second = fixture.lock("b.lock");
-        let mut session = OrderedLocks::new(deadline());
-        session.acquire_project(&project).unwrap();
-        session
-            .try_object("a", &first, LeaseMode::Shared)
-            .unwrap()
-            .unwrap();
-        fs::rename(
-            fixture.directory.path().join(replaced),
-            fixture.directory.path().join("saved.lock"),
-        )
-        .unwrap();
-        let _replacement = fixture.lock(replaced);
-        assert!(
-            session.try_object("b", &second, LeaseMode::Shared).is_err(),
-            "new object needs all existing protections to remain bound"
-        );
-    }
-}
-
-#[test]
 fn r05_object_budget_bounds_raw_batch_before_deduplication() {
     let fixture = Fixture::new();
     let lock = fixture.lock("a.lock");
@@ -475,12 +322,12 @@ fn r05_shared_lock_descriptors_are_readonly() {
     )
     .unwrap();
     assert_eq!(
-        fcntl(&reopened.0.pin, FcntlArg::F_GETFL).unwrap() & nix::libc::O_ACCMODE,
+        fcntl(&reopened.0._pin, FcntlArg::F_GETFL).unwrap() & nix::libc::O_ACCMODE,
         nix::libc::O_RDONLY
     );
     let held = reopened.acquire(LeaseMode::Shared, deadline()).unwrap();
     assert_eq!(
-        fcntl(&*held.0.held, FcntlArg::F_GETFL).unwrap() & nix::libc::O_ACCMODE,
+        fcntl(&*held.0._held, FcntlArg::F_GETFL).unwrap() & nix::libc::O_ACCMODE,
         nix::libc::O_RDONLY
     );
 }

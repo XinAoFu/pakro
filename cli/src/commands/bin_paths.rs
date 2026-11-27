@@ -25,32 +25,6 @@ pub(crate) struct BinPaths {
 }
 
 impl BinPaths {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        self.tool.as_ref().is_some_and(|tools| {
-            !tools.is_empty()
-                && tools
-                    .iter()
-                    .all(|tool| !crate::programs::python::is_python_backend(&tool.ba))
-        })
-    }
-
-    pub(super) async fn requires_shared_python(&self) -> Result<bool> {
-        if let Some(tools) = &self.tool {
-            if !tools.is_empty() {
-                return Ok(tools
-                    .iter()
-                    .any(|tool| crate::programs::python::is_python_backend(&tool.ba)));
-            }
-        }
-        let config = Config::get().await?;
-        let effective = ToolsetBuilder::new().build_unresolved(&config)?;
-        Ok(effective.versions.is_empty()
-            || effective
-                .versions
-                .keys()
-                .any(|backend| crate::programs::python::is_python_backend(backend)))
-    }
-
     pub(crate) async fn run(self) -> Result<()> {
         for tool in self.tool.iter().flatten() {
             crate::programs::python::validate_python_query_options(&tool.ba)?;

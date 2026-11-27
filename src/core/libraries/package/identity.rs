@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use pakro_index::python_source::{NormalizedPythonName, PythonRegistryId};
 use pakro_store::Digest;
 
+#[cfg(test)]
+use crate::libraries::language::identity::LanguageKey;
 use crate::libraries::language::identity::{
-    IdentityError, IdentityHash, IdentityLimits, LanguageKey, TargetIdentity,
+    IdentityError, IdentityHash, IdentityLimits, TargetIdentity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,14 +20,17 @@ impl ArtifactId {
     pub(crate) fn digest(self) -> Digest {
         self.0
     }
+    #[cfg(test)]
     pub(crate) fn filename(self) -> String {
         self.0.to_string()
     }
 }
 
 /// Actual output evidence, separate from the inputs used to request a build.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct OutputDigest(Digest);
+#[cfg(test)]
 impl OutputDigest {
     pub(crate) fn new(digest: Digest) -> Self {
         Self(digest)
@@ -108,9 +113,11 @@ impl PackageInstanceId {
     pub(crate) fn fingerprint(self) -> [u8; 32] {
         self.fingerprint
     }
+    #[cfg(test)]
     pub(crate) fn target(self) -> [u8; 32] {
         self.target
     }
+    #[cfg(test)]
     pub(crate) fn filename(self) -> String {
         format!("package-{}", hex::encode(self.fingerprint))
     }
@@ -180,6 +187,7 @@ impl BuildRequestId {
     pub(crate) fn target(self) -> [u8; 32] {
         self.target
     }
+    #[cfg(test)]
     pub(crate) fn filename(self) -> String {
         format!("build-{}", hex::encode(self.fingerprint))
     }
@@ -190,6 +198,7 @@ impl AsRef<[u8; 32]> for BuildRequestId {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct SharedLayoutInput<'a> {
     pub language: LanguageKey,
@@ -199,11 +208,13 @@ pub(crate) struct SharedLayoutInput<'a> {
     pub recipe: u32,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct SharedLayoutKey {
     fingerprint: [u8; 32],
     target: [u8; 32],
 }
+#[cfg(test)]
 impl SharedLayoutKey {
     pub(crate) fn new(
         input: SharedLayoutInput<'_>,
@@ -246,6 +257,7 @@ impl SharedLayoutKey {
         format!("layout-{}", hex::encode(self.fingerprint))
     }
 }
+#[cfg(test)]
 impl AsRef<[u8; 32]> for SharedLayoutKey {
     fn as_ref(&self) -> &[u8; 32] {
         &self.fingerprint

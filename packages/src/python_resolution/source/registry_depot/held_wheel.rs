@@ -10,6 +10,7 @@ pub(crate) struct HeldRegistryWheel<'root> {
     facts: PythonDependencyMetadataFacts,
 }
 impl<'root> HeldRegistryWheel<'root> {
+    #[allow(dead_code)]
     pub(super) fn new(
         slot: ExistingFileSlot<'root>,
         package: PackageLease,

@@ -21,7 +21,6 @@ fn command_local_settings(layer: &usage_rs::config::CliLayer) -> Result<Settings
     Ok(settings)
 }
 
-pub(crate) use crate::args;
 mod activate;
 #[cfg(all(test, unix))]
 mod admission_tests;
@@ -37,7 +36,6 @@ mod doctor;
 mod env;
 mod hook_env;
 mod hook_not_found;
-mod implode;
 mod install;
 mod installs;
 mod latest;
@@ -47,11 +45,7 @@ mod project;
 mod prune;
 #[cfg(all(test, unix))]
 mod reclaim_tests;
-mod registry;
 mod reshim;
-mod search;
-#[cfg_attr(not(feature = "self_update"), path = "self_update_stub.rs")]
-pub(crate) mod self_update;
 mod settings;
 mod shim;
 mod trust;
@@ -176,7 +170,6 @@ pub(crate) enum Commands {
     Env(env::Env),
     HookEnv(hook_env::HookEnv),
     HookNotFound(hook_not_found::HookNotFound),
-    Implode(implode::Implode),
     Install(install::Install),
     Installs(installs::Installs),
     Latest(latest::Latest),
@@ -185,10 +178,7 @@ pub(crate) enum Commands {
     Project(project::Project),
     Prune(prune::Prune),
     Deps(deps::Deps),
-    Registry(registry::Registry),
     Reshim(reshim::Reshim),
-    Search(search::Search),
-    SelfUpdate(self_update::SelfUpdate),
     Settings(settings::Settings),
     Trust(trust::Trust),
     Uninstall(uninstall::Uninstall),
@@ -219,7 +209,6 @@ impl Commands {
             Self::Env(cmd) => Box::pin(cmd.run()),
             Self::HookEnv(cmd) => Box::pin(cmd.run()),
             Self::HookNotFound(cmd) => Box::pin(cmd.run()),
-            Self::Implode(cmd) => Box::pin(async move { cmd.run() }),
             Self::Install(_) => {
                 Box::pin(async { bail!("install execution requires its admitted request") })
             }
@@ -232,10 +221,7 @@ impl Commands {
             Self::Deps(_) => {
                 Box::pin(async { bail!("dependency installation requires its admitted request") })
             }
-            Self::Registry(cmd) => Box::pin(cmd.run()),
             Self::Reshim(cmd) => Box::pin(cmd.run()),
-            Self::Search(cmd) => Box::pin(cmd.run()),
-            Self::SelfUpdate(cmd) => Box::pin(cmd.run()),
             Self::Settings(cmd) => Box::pin(cmd.run()),
             Self::Trust(cmd) => Box::pin(cmd.run()),
             Self::Uninstall(cmd) => Box::pin(cmd.run()),
@@ -282,53 +268,6 @@ pub(crate) fn first_non_global_arg_idx(
         },
         args,
     )
-}
-fn bytecode_recovery_command_index(args: &[String]) -> Option<usize> {
-    let mut remaining = args
-        .iter()
-        .enumerate()
-        .skip(1)
-        .map(|(index, argument)| (index, std::ffi::OsStr::new(argument)))
-        .collect::<Vec<_>>();
-    loop {
-        let argv = remaining
-            .iter()
-            .map(|(_, argument)| *argument)
-            .collect::<Vec<_>>();
-        let mut parser = usage_rs::Parser::new(Cli::command(), &argv);
-        let mut install = None;
-        let mut unknown = None;
-        while let Some(event) = parser.next_event() {
-            if parser.double_dash_seen() {
-                return None;
-            }
-            match event {
-                Ok(usage_rs::Event::Command(command)) if command.name == "install" => {
-                    install = Some(remaining[parser.command_start().checked_sub(1)?].0);
-                }
-                Ok(usage_rs::Event::Flag { flag, .. })
-                | Err(usage_rs::Error::MissingFlagValue { flag })
-                    if install.is_some() && flag.longs.contains(&"restore-bytecode") =>
-                {
-                    return install;
-                }
-                // Unknown flags terminate Parser. For recognition only, remove
-                // exactly that borrowed token and restart the original grammar.
-                // Full parsing still uses every original argument and rejects it.
-                Err(usage_rs::Error::UnknownFlag { token }) => {
-                    unknown =
-                        Some(argv.iter().position(|argument| {
-                            std::ptr::eq(argument.as_encoded_bytes(), token)
-                        })?);
-                    break;
-                }
-                Ok(usage_rs::Event::Flag { .. }) => {}
-                Ok(usage_rs::Event::Arg { .. }) if install.is_some() => {}
-                _ => return None,
-            }
-        }
-        remaining.remove(unknown?);
-    }
 }
 
 /// The fast path reads no settings, so unless something loaded them there is
@@ -422,33 +361,9 @@ impl Cli {
         crate::env::ARGS.write().unwrap().clone_from(args);
         let completion_argv: Vec<std::ffi::OsString> =
             args.iter().skip(1).map(std::ffi::OsString::from).collect();
-        if let Some(answer) = completion::usage_spec_request(&completion_argv) {
-            pakroprint!("{}", answer?)?;
-            return Ok(());
-        }
         if let Some(answer) = completion::completion_request(&completion_argv) {
             pakroprint!("{answer}")?;
             return Ok(());
-        }
-        if let Some(command) = bytecode_recovery_command_index(args) {
-            Settings::select_package_query_sources();
-            crate::toolset::install_state::init_readonly_plugin_metadata()?;
-            let mut recovery_args = args.clone();
-            crate::packages::extract_bound_package_args(&mut recovery_args[command + 1..]);
-            let argv = recovery_args
-                .iter()
-                .map(std::ffi::OsStr::new)
-                .collect::<Vec<_>>();
-            let mut cli =
-                Cli::parse_from_argv(&argv).map_err(|err| usage_error(&argv[1..], err))?;
-            validate_cd_path(&cli.cd)?;
-            Settings::init_package_query(cli.settings_layer(SettingsPartial::empty()))?;
-            logger::init();
-            let Some(Commands::Install(mut install)) = cli.command.take() else {
-                bail!("bytecode recovery requires install");
-            };
-            install.inherit_recovery_flags(cli.dry_run, cli.raw, cli.jobs);
-            return install.preflight().await?.run().await;
         }
         // Reclaim commands use the managed libraries and operation records,
         // even when cwd is missing or unrelated project declarations are bad.
@@ -822,44 +737,5 @@ mod tests {
         ] {
             assert!(!parses(&arguments));
         }
-    }
-    #[test]
-    fn recovery_preflight_is_scoped_to_explicit_install() {
-        let arguments = |values: &[&str]| {
-            values
-                .iter()
-                .map(|value| value.to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            bytecode_recovery_command_index(&arguments(&[
-                "pakro",
-                "--quiet",
-                "install",
-                "python@3.11.17+20261013",
-                "--restore-bytecode",
-                "instance"
-            ])),
-            Some(2)
-        );
-        assert_eq!(
-            bytecode_recovery_command_index(&arguments(&[
-                "pakro",
-                "install",
-                "--",
-                "--restore-bytecode",
-                "instance"
-            ])),
-            None
-        );
-        assert_eq!(
-            bytecode_recovery_command_index(&arguments(&[
-                "pakro",
-                "env",
-                "--restore-bytecode",
-                "instance"
-            ])),
-            None
-        );
     }
 }

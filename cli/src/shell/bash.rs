@@ -35,7 +35,7 @@ impl Shell for Bash {
         let settings = Settings::get();
 
         let exe = exe.to_string_lossy();
-        let exe = escape(crate::windows_posix::executable_for_shell(&exe));
+        let exe = escape(exe);
         let flags = render_flags_array(&opts.flags);
 
         let mut out = String::new();
@@ -82,24 +82,14 @@ impl Shell for Bash {
 
     fn set_env(&self, k: &str, v: &str) -> String {
         let is_path = env::is_path_key(k);
-        let v = if is_path {
-            crate::windows_posix::windows_path_list_for_shell(v)
-        } else {
-            v.into()
-        };
         let k = if is_path { "PATH" } else { k };
         let k = shell_escape::unix::escape(k.into());
-        let v = shell_escape::unix::escape(v);
+        let v = shell_escape::unix::escape(v.into());
         format!("export {k}={v}\n")
     }
 
     fn prepend_env(&self, k: &str, v: &str) -> String {
         let is_path = env::is_path_key(k);
-        let v = if is_path {
-            crate::windows_posix::windows_path_list_for_shell(v)
-        } else {
-            v.into()
-        };
         let k = if is_path { "PATH" } else { k };
         let v = v
             .replace('\\', "\\\\")

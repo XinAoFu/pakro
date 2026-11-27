@@ -45,8 +45,6 @@ impl CondaRoot {
 /// Facts retained for the versioned lock; records do not authorize installation.
 #[derive(Debug)]
 pub(crate) struct CondaResolution {
-    pub channels: Vec<Channel>,
-    pub platform: Platform,
     pub virtual_packages: Vec<GenericVirtualPackage>,
     pub records: Vec<RepoDataRecord>,
 }
@@ -525,8 +523,6 @@ async fn resolve(
     }?;
     context.checkpoint()?;
     Ok(CondaResolution {
-        channels,
-        platform,
         virtual_packages,
         records: result,
     })

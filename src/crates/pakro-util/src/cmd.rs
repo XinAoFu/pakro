@@ -141,7 +141,6 @@ pub struct CmdLineRunner<'a> {
     observe_stdout: Option<OutputObserver<'a>>,
     observe_stderr: Option<OutputObserver<'a>>,
     timeout: Option<Duration>,
-    sandbox: Option<crate::sandbox::SandboxConfig>,
     inherit_env: bool,
     stdio: PendingStdio,
     kill_on_drop: bool,
@@ -807,7 +806,6 @@ impl<'a> CmdLineRunner<'a> {
             observe_stdout: None,
             observe_stderr: None,
             timeout: None,
-            sandbox: None,
             inherit_env: true,
             stdio: PendingStdio::defaults(),
             kill_on_drop: false,
@@ -816,13 +814,6 @@ impl<'a> CmdLineRunner<'a> {
             #[cfg(windows)]
             ctrl_c_group: false,
         }
-    }
-
-    pub fn with_sandbox(mut self, sandbox: crate::sandbox::SandboxConfig) -> Self {
-        if sandbox.is_active() {
-            self.sandbox = Some(sandbox);
-        }
-        self
     }
 
     #[cfg(unix)]
@@ -997,15 +988,13 @@ impl<'a> CmdLineRunner<'a> {
     /// Must run after environment/cwd configuration and before custom stdio or
     /// pre-exec setup. Sandboxed commands retain their shell and policy target.
     pub fn optimize_inline(mut self, body: &str, forwarded: &[String], enabled: bool) -> Self {
-        if self.sandbox.is_none()
-            && let Some(command) = crate::inline_command::direct_command(
-                self.cmd.as_std(),
-                self.inherit_env,
-                body,
-                forwarded,
-                enabled,
-            )
-        {
+        if let Some(command) = crate::inline_command::direct_command(
+            self.cmd.as_std(),
+            self.inherit_env,
+            body,
+            forwarded,
+            enabled,
+        ) {
             self.cmd = command.into();
             self.stdio = PendingStdio::defaults();
             self.inherit_env = false;
@@ -2077,142 +2066,6 @@ impl<'a> CmdLineRunner<'a> {
                 Err(err) => return Err(err),
             }
         }
-    }
-
-    /// Prepare sandbox restrictions on the command. Must be called before execute()
-    /// when sandbox is configured. This is async because macOS DNS resolution is async.
-    pub async fn apply_sandbox(&mut self) -> eyre::Result<()> {
-        let Some(mut sandbox) = self.sandbox.take() else {
-            return Ok(());
-        };
-        let initial_program = std::path::PathBuf::from(self.cmd.as_std().get_program());
-        #[cfg(target_os = "linux")]
-        if sandbox.build_worker && sandbox.runtime_loaders.is_empty() {
-            let mut programs = sandbox.allow_process.clone();
-            programs.push(initial_program.clone());
-            sandbox.capture_runtime_loaders(&programs)?;
-        }
-        sandbox.validate_build_worker(Some(&initial_program))?;
-        if !sandbox.is_active() {
-            return Ok(());
-        }
-
-        // Fail early on Linux if per-host network filtering is requested
-        #[cfg(target_os = "linux")]
-        if !sandbox.allow_net.is_empty() {
-            eyre::bail!(
-                "per-host network filtering (--allow-net=<host>) is not supported on Linux. \
-                 Use --deny-net to block all network, or remove --allow-net."
-            );
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            let initial_program = std::path::PathBuf::from(self.cmd.as_std().get_program());
-            // On Linux, clear inherited env before pre_exec so child only sees filtered vars.
-            // env_clear() also wipes envs explicitly set via .envs(), so save and restore them.
-            if sandbox.effective_deny_env() {
-                let saved: Vec<(std::ffi::OsString, std::ffi::OsString)> = self
-                    .cmd
-                    .as_std()
-                    .get_envs()
-                    .filter_map(|(k, v)| v.map(|v| (k.to_os_string(), v.to_os_string())))
-                    .collect();
-                self.cmd.env_clear();
-                for (k, v) in saved {
-                    self.cmd.env(k, v);
-                }
-            }
-            // Rules naming a path that does not exist yet get dropped, and the
-            // task is then denied. Say so here: pre_exec runs post-fork, where
-            // the logger is not available.
-            if sandbox.effective_deny_read() || sandbox.effective_deny_write() {
-                sandbox.warn_missing_allow_paths();
-            }
-            // Use pre_exec to apply Landlock/seccomp in the child process
-            // before it execs the target program. This avoids restricting the pakro process.
-            let sandbox = sandbox.clone();
-            unsafe {
-                self.cmd.as_std_mut().pre_exec(move || {
-                    if sandbox.effective_deny_read()
-                        || sandbox.effective_deny_write()
-                        || sandbox.deny_process
-                    {
-                        crate::sandbox::landlock_apply(&sandbox, &initial_program)
-                            .map_err(|e| std::io::Error::other(e.to_string()))?;
-                    }
-                    if sandbox.effective_deny_net() || sandbox.deny_process {
-                        let result = if sandbox.build_worker {
-                            crate::sandbox::worker_seccomp_apply(sandbox.deny_process)
-                        } else {
-                            crate::sandbox::seccomp_apply(
-                                sandbox.effective_deny_net(),
-                                sandbox.deny_process,
-                            )
-                        };
-                        result.map_err(|e| std::io::Error::other(e.to_string()))?;
-                    }
-                    Ok(())
-                });
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            // On macOS, rewrite the command to go through sandbox-exec.
-            // Build a new Command that wraps the original through sandbox-exec,
-            // preserving stdio, cwd, and env from the original.
-            let program = self.cmd.as_std().get_program().to_os_string();
-            let args: Vec<String> = self
-                .cmd
-                .as_std()
-                .get_args()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let profile =
-                crate::sandbox::macos_generate_profile(&sandbox, std::path::Path::new(&program))
-                    .await;
-
-            let mut new_cmd = Command::new(if sandbox.build_worker {
-                "/usr/bin/sandbox-exec"
-            } else {
-                "sandbox-exec"
-            });
-            new_cmd.arg("-p").arg(&profile).arg("--").arg(&program);
-            for arg in &args {
-                new_cmd.arg(arg);
-            }
-            // Match CmdLineRunner::new() defaults for stdio.
-            // execute() reads from piped stdout/stderr; execute_raw() overrides to inherit.
-            self.stdio = PendingStdio::defaults();
-            if self.stdin.is_some() {
-                self.stdio.stdin = Some(Stdio::piped());
-            }
-            if let Some(dir) = self.cmd.as_std().get_current_dir() {
-                new_cmd.current_dir(dir);
-            }
-            if sandbox.effective_deny_env() {
-                new_cmd.env_clear();
-            }
-            for (k, v) in self.cmd.as_std().get_envs() {
-                match v {
-                    Some(v) => new_cmd.env(k, v),
-                    None => new_cmd.env_remove(k),
-                };
-            }
-            self.cmd = new_cmd;
-        }
-
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            eyre::ensure!(
-                !sandbox.build_worker,
-                "source-build worker isolation is unavailable on this platform"
-            );
-            let _ = sandbox;
-            warn!("sandbox is not supported on this platform, running unsandboxed");
-        }
-        Ok(())
     }
 
     #[cfg(unix)]

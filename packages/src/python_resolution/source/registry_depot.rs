@@ -332,6 +332,7 @@ pub(crate) enum RegistryMetadataOwner<'root> {
     Locked(LockedWheelCandidate<'root>),
     Built(BuiltRegistryWheel<'root>),
     Published(PublishedRegistryWheel<'root>),
+    #[allow(dead_code)]
     Held(held_wheel::HeldRegistryWheel<'root>),
 }
 impl RegistryMetadataOwner<'_> {
@@ -438,6 +439,7 @@ pub(crate) struct ResolveRegistryDepot<'root, 'config> {
     preferred_projects: BTreeMap<String, usize>,
 }
 impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
+    #[cfg(test)]
     pub(crate) fn new_scoped(
         root: &'root BoundPythonLock,
         raw_roots: &[&str],
@@ -1320,6 +1322,7 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                     }
                 }
             }
+            #[cfg(test)]
             FilePinLookup::Missing => return Err(RegistryDepotError::IdentityMismatch),
         };
         self.check_live()?;
@@ -1615,6 +1618,7 @@ pub(crate) struct RegistryPreparedPlan<'root> {
     marker_limits: PythonMarkerLimits,
     plan: NativePlan,
     owners: BTreeMap<CandidateKey, RegistryMetadataOwner<'root>>,
+    #[allow(dead_code)]
     policy_notices: BTreeMap<CandidateKey, Vec<PolicyNotice>>,
     usage: RegistryDepotUsage,
 }
@@ -1768,6 +1772,7 @@ impl<'root> RegistryPreparedPlan<'root> {
     pub(crate) fn into_mixed(self) -> MixedRegistryPreparedPlan<'root> {
         MixedRegistryPreparedPlan { prepared: self, conda: BTreeMap::new() }
     }
+    #[cfg(test)]
     pub(crate) fn policy_notices(&self, key: CandidateKey) -> &[PolicyNotice] {
         self.policy_notices
             .get(&key)
@@ -1781,6 +1786,7 @@ impl<'root> RegistryPreparedPlan<'root> {
     pub(crate) fn environment(&self) -> PythonMarkerEnvironment<'_> {
         self.environment.view()
     }
+    #[cfg(test)]
     pub(crate) fn root_scope(&self) -> &RegistryRootScope {
         &self.root_scope
     }
@@ -1818,9 +1824,6 @@ impl<'root> RegistryPreparedPlan<'root> {
     }
     pub(crate) fn owner(&self, key: CandidateKey) -> Option<&RegistryMetadataOwner<'_>> {
         self.owners.get(&key)
-    }
-    pub(crate) fn root(&self) -> &BoundPythonLock {
-        self.root
     }
     pub(crate) fn recheck_for(&self, root: &BoundPythonLock) -> RegistryDepotResult<()> {
         if !std::ptr::eq(self.root, root) {
@@ -1870,9 +1873,6 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             BuildOwner::Locked(value) => value.pin(),
         }
     }
-    pub(crate) fn candidate(&self) -> CandidateKey {
-        self.candidate
-    }
     /// Locator from this continuation's actual selected project observation.
     pub(crate) fn observed_url(&self) -> RegistryDepotResult<&str> {
         self.depot.check_live()?;
@@ -1883,6 +1883,7 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             .ok_or(RegistryDepotError::IdentityMismatch)?.locator().url().as_str())
     }
 
+    #[cfg(test)]
     pub(crate) fn registry_context(&self) -> RegistryDepotContext<'config> {
         self.depot.context.clone()
     }
@@ -1934,8 +1935,11 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
     }
 }
 pub(crate) struct RegistrySourceContinuation<'root, 'config> {
+    #[allow(dead_code)]
     depot: ResolveRegistryDepot<'root, 'config>,
+    #[allow(dead_code)]
     declaration: String,
+    #[allow(dead_code)]
     request: RegistrySourceRequest,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1949,22 +1953,25 @@ pub(crate) enum RegistrySourceRequest {
     },
 }
 impl RegistrySourceContinuation<'_, '_> {
+    #[cfg(test)]
     pub(crate) fn declaration_for_source_binding(&self) -> &str {
         &self.declaration
     }
+    #[cfg(test)]
     pub(crate) fn request(&self) -> RegistrySourceRequest {
         self.request
     }
 }
 pub(crate) struct RegistryPolicyContinuation<'root, 'config> {
+    #[allow(dead_code)]
     depot: ResolveRegistryDepot<'root, 'config>,
 }
 pub(crate) enum RegistryPreparation<'root, 'config> {
     Ready(RegistryPreparedPlan<'root>),
     Mixed(MixedRegistryPreparedPlan<'root>),
     NeedsBuild(RegistryBuildContinuation<'root, 'config>),
-    NeedsSourceAdapter(RegistrySourceContinuation<'root, 'config>),
-    NeedsConstraintPolicy(RegistryPolicyContinuation<'root, 'config>),
+    NeedsSourceAdapter(#[allow(dead_code)] RegistrySourceContinuation<'root, 'config>),
+    NeedsConstraintPolicy(#[allow(dead_code)] RegistryPolicyContinuation<'root, 'config>),
 }
 impl fmt::Debug for RegistryPreparation<'_, '_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {

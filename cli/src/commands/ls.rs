@@ -137,15 +137,6 @@ pub(crate) struct Ls {
 }
 
 impl Ls {
-    pub(super) fn explicitly_non_python(&self) -> bool {
-        self.installed_tool.as_ref().is_some_and(|tools| {
-            !tools.is_empty()
-                && tools
-                    .iter()
-                    .all(|tool| !crate::programs::python::is_python_backend(tool))
-        })
-    }
-
     pub(crate) async fn run(mut self) -> Result<()> {
         for tool in self
             .installed_tool

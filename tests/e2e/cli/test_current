@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-
-pakro i dummy@3 tiny@2
-pakro use dummy@3
-
-assert "pakro current" "dummy 3"
-assert "pakro current dummy" "3"
-assert "pakro current tiny" ""

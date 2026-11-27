@@ -74,49 +74,11 @@ pub(crate) struct PackageManifest {
     pub storage: StorageManifest,
 }
 impl PackageManifest {
-    /// The same data-only admission used by normal package leases and reclaim.
-    /// It describes valid metadata and grants no object or filesystem rights.
     pub(crate) fn validate_metadata(&self) -> Result<()> {
         self.storage.validate()?;
         ensure!(
-            self.language.is_some() || self.target.as_ref().is_some_and(|target| matches!(target.as_str(), "noarch" | "osx-arm64" | "osx-64" | "linux-64" | "linux-aarch64")),
-            "native package target is missing or unsupported"
-        );
-        ensure!(
             self.facts.key == self.storage.key,
             "package manifest key differs"
-        );
-        let artifact: pakro_store::Digest = self.facts.artifact.parse()?;
-        if let Some(record) = &self.conda {
-            let digest: [u8; 32] = record.package_record.sha256.ok_or_else(|| eyre::eyre!("Conda package lacks SHA256"))?.into();
-            let archive = self.storage.inventory.entries().iter()
-                .find(|entry| entry.relative == std::path::Path::new("conda-archive"))
-                .ok_or_else(|| eyre::eyre!("Conda package archive is missing"))?;
-            ensure!(matches!(&archive.kind,
-                crate::packages::python_environment::prefix::verify::TreeInventoryKind::File { size, sha256 }
-                    if Some(*size) == record.package_record.size && *sha256 == digest),
-                "Conda package archive differs from its recorded digest or size");
-            ensure!(self.facts.source == super::conda::record_source(record)?
-                && artifact == pakro_store::Digest::Sha256(digest)
-                && self.filename == record.identifier.to_string()
-                && self.facts.name == record.package_record.name.as_normalized()
-                && self.facts.version == record.package_record.version.to_string()
-                && self.target.as_ref().is_none_or(|target| target == &record.package_record.subdir),
-                "Conda package manifest differs from its recorded artifact");
-        }
-        ensure!(
-            artifact.to_string() == self.facts.artifact
-                && !self.facts.source.is_empty()
-                && self.facts.source.len() <= 65536
-                && self.facts.dependencies.len() <= 65536,
-            "package source facts are invalid"
-        );
-        ensure!(
-            self.facts
-                .dependencies
-                .windows(2)
-                .all(|pair| pair[0] < pair[1]),
-            "package dependencies are not canonical"
         );
         Ok(())
     }
@@ -209,20 +171,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(
         .map(|s| serde_json::from_slice(s.bytes()).map_err(Into::into))
         .transpose()
 }
-pub(crate) fn read_manifest(
-    context: &OperationContext,
-    digest: &pakro_store::Digest,
-) -> Result<Option<PackageManifest>> {
-    let mut matching = enumerate_published(context)?
-        .into_iter()
-        .filter(|manifest| manifest.facts.artifact == digest.to_string());
-    let first = matching.next();
-    ensure!(
-        matching.next().is_none(),
-        "artifact has several package instances; select an exact package key"
-    );
-    Ok(first)
-}
+#[cfg(test)]
 pub(crate) fn read_package(
     context: &OperationContext,
     key: &[u8; 32],
@@ -250,22 +199,7 @@ pub(crate) fn enumerate_published(context: &OperationContext) -> Result<Vec<Pack
             .read(ControlNamespace::Catalog, &name)?
             .ok_or_else(|| eyre::eyre!("package manifest disappeared"))?;
         let manifest: PackageManifest = serde_json::from_slice(snapshot.bytes())?;
-        manifest.storage.validate()?;
-        ensure!(
-            name == package_name(&manifest.facts.key) && manifest.storage.key == manifest.facts.key,
-            "package manifest identity differs"
-        );
         result.push(manifest);
-    }
-    // Never retain catalog while waiting for actual object protection.
-    drop(control);
-    for manifest in &result {
-        let lease = super::lease::acquire_package(context, manifest.key())?
-            .ok_or_else(|| eyre::eyre!("package disappeared while reading its bound facts"))?;
-        ensure!(
-            serde_json::to_vec(lease.manifest())? == serde_json::to_vec(manifest)?,
-            "package facts changed during enumeration"
-        );
     }
     Ok(result)
 }

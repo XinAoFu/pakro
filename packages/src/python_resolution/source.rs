@@ -120,6 +120,7 @@ impl SelectedRegistryFile<'_> {
     pub(crate) fn filename(&self) -> &str {
         self.project.data.project.files()[self.file_index].filename()
     }
+    #[cfg(test)]
     pub(crate) fn version(&self) -> Option<&str> {
         self.project.data.project.files()[self.file_index].version()
     }
@@ -136,6 +137,7 @@ impl fmt::Debug for SelectedRegistryFile<'_> {
 struct RegistryFileIdentity {
     project: Arc<BoundProjectData>,
     file_index: usize,
+    #[allow(dead_code)]
     source_key: SourceObservationKey,
 }
 
@@ -153,12 +155,15 @@ impl BoundSourceObservation {
     pub(crate) fn filename(&self) -> &str {
         self.identity.project.project.files()[self.identity.file_index].filename()
     }
+    #[cfg(test)]
     pub(crate) fn version(&self) -> Option<&str> {
         self.identity.project.project.files()[self.identity.file_index].version()
     }
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> &PythonDistributionKind {
         self.identity.project.project.files()[self.identity.file_index].kind()
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> SourceObservationKey {
         self.identity.source_key
     }
@@ -202,6 +207,7 @@ impl BoundVerifiedSource {
     pub(crate) fn filename(&self) -> &str {
         self.identity.project.project.files()[self.identity.file_index].filename()
     }
+    #[cfg(test)]
     pub(crate) fn source_key(&self) -> SourceObservationKey {
         self.identity.source_key
     }
@@ -279,6 +285,7 @@ impl SourceObservationLimits {
 
 /// Fetch and bind the complete input context in one owner. No arbitrary
 /// SimpleProject-to-owner conversion is exposed.
+#[cfg(test)]
 pub(crate) async fn fetch_registry_project(
     client: &SimpleIndexClient,
     session: PythonSourceSession<'_>,
@@ -382,6 +389,7 @@ fn project_context_key(
     SourceObservationKey(hash.finalize().into())
 }
 
+#[cfg(test)]
 pub(crate) async fn acquire_registry_file(
     selected: &SelectedRegistryFile<'_>,
     client: &SimpleIndexClient,

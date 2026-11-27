@@ -21,6 +21,7 @@ use pakro_index::python_metadata::{PythonDependencyMetadataFacts, PythonMetadata
 pub(crate) struct CondaDistribution<'a> {
     package: PackageLease,
     tree: &'a CondaTree,
+    #[allow(dead_code)]
     path: PathBuf,
     metadata: WheelCoreMetadata,
     facts: PythonDependencyMetadataFacts,
@@ -32,9 +33,6 @@ impl CondaDistribution<'_> {
     }
     pub(crate) fn tree(&self) -> &CondaTree {
         self.tree
-    }
-    pub(crate) fn path(&self) -> &std::path::Path {
-        &self.path
     }
     pub(crate) fn metadata(&self) -> &WheelCoreMetadata {
         &self.metadata

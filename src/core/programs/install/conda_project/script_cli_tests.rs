@@ -5,7 +5,6 @@ use crate::libraries::project::snapshot::{ReadPolicy, observe_project};
 use crate::packages::python_resolution::lock_model::{CondaLockGraph, PythonLockModel};
 use crate::plugins::core::python::native::pipeline::RuntimeInstallPlan;
 use rattler_conda_types::{Channel, ChannelConfig, MatchSpec, ParseStrictness};
-use std::str::FromStr;
 
 struct Case {
     root: PathBuf,

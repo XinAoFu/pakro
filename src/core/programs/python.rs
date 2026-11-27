@@ -1440,7 +1440,7 @@ mod tests {
         assert!(!root.join("cache").exists());
     }
 
-    #[cfg(all(unix, feature = "self_update"))]
+    #[cfg(unix)]
     #[tokio::test]
     async fn f2_install_context_configured_deadline_stops_acquire_before_ready() {
         use crate::libraries::language::repository::LanguageRepository;

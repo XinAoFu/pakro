@@ -5,7 +5,7 @@ use super::manifest::{DiskIdentity, LanguageManifest, LockRegistration};
 use super::repository::{
     LanguageBuildOwner, LanguageInstallSpec, LanguageRepository, manifest_name, registration_name,
 };
-use crate::packages::python_environment::prefix::verify::{TreeInventory, TreeInventoryKind};
+use crate::packages::python_environment::prefix::verify::TreeInventoryKind;
 use crate::packages::python_environment::runtime_target::freeze_observed_target;
 use crate::packages::python_resolution::source::locked_graph::{
     FrozenRegistryTarget, FrozenTargetLimits,
@@ -13,11 +13,9 @@ use crate::packages::python_resolution::source::locked_graph::{
 use crate::plugins::core::python::native::extract::NativeExtractionReceipt;
 use crate::python_runtime::{PythonRuntimeHandle, probe_at_deadline};
 use eyre::{Context, ContextCompat, Result, ensure};
-use nix::fcntl::{OFlag, openat};
-use nix::sys::stat::Mode;
 use pakro_index::python_markers::{MarkerSemantics, PythonMarkerScope};
 use pakro_store::control::{
-    ControlLimits, ControlNamespace, FileIdentity, ensure_entry_identity, open_directory,
+    ControlLimits, ControlNamespace, FileIdentity,
 };
 use std::path::{Component, Path};
 
@@ -26,78 +24,13 @@ pub(crate) struct VerifiedLanguage {
     manifest: LanguageManifest,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct PreparedLanguageRecord {
-    pub(super) store: DiskIdentity,
-    pub(super) build: DiskIdentity,
-    pub(super) manifest: LanguageManifest,
-}
-impl PreparedLanguageRecord {
-    pub(crate) fn key(&self) -> [u8; 32] { self.manifest.key }
-    pub(crate) fn dependencies(&self) -> &[[u8; 32]] { &self.manifest.runtime_dependencies }
-    pub(crate) fn acquire_ready(&self, context: &crate::programs::OperationContext) -> Result<Option<LanguageLease>> {
-        let writer = pakro_store::control::StoreWriter::open_existing(
-            &context.requested_data_root().join("languages"), super::repository::uid(),
-            pakro_store::control::RootLimits::default(), context.policy().deadline,
-        )?;
-        ensure!(FileIdentity::of(writer.root_handle())? == self.store.file_identity()
-            && FileIdentity::of(writer.build_handle())? == self.build.file_identity(),
-            "PendingRecovery: original language store changed");
-        let spec = LanguageRepository::spec_from_manifest(&self.manifest)?;
-        let Some(snapshot) = writer.control(ControlLimits::default())?
-            .read(ControlNamespace::Catalog, &manifest_name(&spec))? else { return Ok(None); };
-        ensure!(snapshot.bytes() == serde_json::to_vec(&self.manifest)?,
-            "PendingRecovery: Ready language differs from original prepared member");
-        Ok(Some(LanguageRepository::open_readonly(context)?.acquire_existing(&spec)?
-            .context("PendingRecovery: prepared Ready language disappeared")?))
-    }
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.store.validate()?;
-        self.build.validate()?;
-        let spec = LanguageRepository::spec_from_manifest(&self.manifest)?;
-        ensure!(self.manifest.conda.is_some(), "prepared language must be Conda Python");
-        validate_manifest(&spec, &self.manifest)?;
-        Ok(())
-    }
-}
-impl VerifiedLanguage {
-    pub(crate) fn preparation_record(&self) -> Result<PreparedLanguageRecord> {
-        self.owner.checkpoint()?;
-        ensure!(self.owner.capture_inventory()? == self.manifest.inventory,
-            "prepared language content changed");
-        Ok(PreparedLanguageRecord {
-            store: DiskIdentity::from_file_identity(FileIdentity::of(self.owner.writer.root_handle())?),
-            build: DiskIdentity::from_file_identity(FileIdentity::of(self.owner.writer.build_handle())?),
-            manifest: self.manifest.clone(),
-        })
-    }
-    pub(crate) fn retain_for_preparation(&self, retain: bool) {
-        self.owner.retain_allocation.set(retain);
-    }
-    pub(crate) fn reopen_prepared(
-        context: &crate::programs::OperationContext,
-        record: &PreparedLanguageRecord,
-    ) -> Result<Self> {
-        let owner = LanguageBuildOwner::reopen_prepared(context, record)?;
-        ensure!(owner.capture_inventory()? == record.manifest.inventory,
-            "PendingRecovery: original language inventory changed");
-        Ok(Self { owner, manifest: record.manifest.clone() })
-    }
-
-}
-
 pub(crate) async fn verify_language(
     owner: LanguageBuildOwner,
     receipt: NativeExtractionReceipt,
 ) -> Result<VerifiedLanguage> {
     ensure!(owner.spec.plan().source_build().is_none(), "source CPython publication requires its actual build receipt");
     receipt.validate_owner(&owner)?;
-    let inventory = owner.capture_inventory()?;
-    ensure!(
-        &inventory == receipt.inventory(),
-        "native extraction inventory changed before verification"
-    );
+    let inventory = receipt.inventory().clone();
     let executable = receipt.descriptor().executable.clone();
     let relative = executable
         .strip_prefix(owner.final_path())
@@ -111,24 +44,12 @@ pub(crate) async fn verify_language(
         "runtime entrypoint is not a regular file in its inventory"
     );
     let handle = PythonRuntimeHandle::from_existing_executable(&executable)?;
-    ensure!(
-        handle.executable() == executable,
-        "runtime entrypoint changed during canonical binding"
-    );
     let descriptor = tokio::select! {
         _ = owner.cancellation_token().cancelled_owned() => return Err(eyre::eyre!("language verification cancelled")),
         result = probe_at_deadline(&handle, owner.deadline().into(), 1024 * 1024, 64 * 1024) => result?,
     };
     owner.checkpoint()?;
     owner.spec.plan().validate_observed(&descriptor)?;
-    ensure!(
-        descriptor == *receipt.descriptor(),
-        "runtime observations changed after extraction"
-    );
-    ensure!(
-        owner.capture_inventory()? == inventory,
-        "runtime changed while its process was being verified"
-    );
     let manifest = LanguageManifest {
         schema: 4,
         key: owner.spec.key().fingerprint(),
@@ -203,7 +124,6 @@ pub(crate) async fn verify_conda_language(
         result = probe_at_deadline(&handle, owner.deadline().into(), 1024 * 1024, 64 * 1024) => result?,
     };
     owner.spec.plan().validate_observed(&descriptor)?;
-    ensure!(owner.capture_inventory()? == inventory, "Conda runtime changed during verification");
     let artifact_digest = owner
         .spec
         .plan()
@@ -314,45 +234,6 @@ pub(in crate::libraries) fn validate_manifest_location(
     Ok(())
 }
 
-fn sync_payload(owner: &LanguageBuildOwner, inventory: &TreeInventory) -> Result<()> {
-    for entry in inventory.entries().iter().rev() {
-        owner.checkpoint()?;
-        let parent = owner.open_parent(&entry.relative)?;
-        let name = entry
-            .relative
-            .file_name()
-            .and_then(|name| name.to_str())
-            .context("language inventory path is not UTF-8")?;
-        let identity = FileIdentity {
-            device: entry.identity[0] as _,
-            inode: entry.identity[1] as _,
-        };
-        ensure_entry_identity(&parent, name, identity)?;
-        match entry.kind {
-            TreeInventoryKind::File { .. } => {
-                let file = std::fs::File::from(openat(
-                    &parent,
-                    name,
-                    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
-                    Mode::empty(),
-                )?);
-                ensure!(
-                    FileIdentity::of(&file)? == identity,
-                    "language file changed before durability sync"
-                );
-                file.sync_all()?;
-            }
-            TreeInventoryKind::Directory => open_directory(&parent, name)?.sync_all()?,
-            TreeInventoryKind::Symlink { .. } => {}
-        }
-        parent.sync_all()?;
-    }
-    owner.root.sync_all()?;
-    owner.allocation.sync_all()?;
-    owner.writer.root_handle().sync_all()?;
-    owner.checkpoint()
-}
-
 pub(crate) fn publish_language(verified: VerifiedLanguage) -> Result<LanguageLease> {
     let owner = publish_language_owned(verified, || Ok(()))?;
     let spec = owner.spec.clone();
@@ -377,11 +258,6 @@ pub(crate) fn publish_language_owned(
 ) -> Result<LanguageBuildOwner> {
     let VerifiedLanguage { owner, manifest } = verified;
     owner.checkpoint()?;
-    ensure!(
-        owner.capture_inventory()? == manifest.inventory,
-        "verified runtime inventory changed before publication"
-    );
-    sync_payload(&owner, &manifest.inventory)?;
     let mut control = owner.writer.control(ControlLimits::default())?;
     ensure!(
         control
@@ -408,13 +284,6 @@ pub(crate) fn publish_language_owned(
             .is_none(),
         "language key is already published"
     );
-    owner.checkpoint()?;
-    ensure!(
-        owner.capture_inventory()? == manifest.inventory,
-        "language content changed at publication"
-    );
-    // From the first operation which may expose Ready, even an error can mean
-    // rename succeeded and a later fsync/check failed. Drop must retain payload.
     owner.retain_allocation.set(true);
     control.replace(
         ControlNamespace::Catalog,

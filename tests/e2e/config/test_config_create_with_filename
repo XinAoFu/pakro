@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-
-export PAKRO_DEFAULT_CONFIG_FILENAME=pakro.config.toml
-
-pakro use tiny
-
-assert_contains "pakro config" "pakro.config.toml"

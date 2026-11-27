@@ -30,9 +30,6 @@ impl InspectedWheelArchive {
     pub(crate) fn size(&self) -> u64 {
         self.size
     }
-    pub(crate) fn actual_member_count(&self) -> u64 {
-        self.receipt.actual_member_count()
-    }
     pub(crate) fn actual_uncompressed_bytes(&self) -> u64 {
         self.receipt.actual_uncompressed_bytes()
     }

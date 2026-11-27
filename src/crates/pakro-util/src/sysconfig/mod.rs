@@ -170,7 +170,6 @@ pub fn update_sysconfig(
     file.write_all(contents.as_bytes())?;
     file.flush()?;
     file.as_file().set_permissions(metadata.permissions())?;
-    file.as_file().sync_all()?;
     file.persist(&sysconfigdata).map_err(|error| error.error)?;
 
     Ok(())

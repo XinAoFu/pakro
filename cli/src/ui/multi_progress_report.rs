@@ -144,16 +144,6 @@ impl MultiProgressReport {
         }
     }
 
-    /// Depth of overlapping progress suspensions.
-    ///
-    /// For tests that need to observe that a caller holds its guard for a whole
-    /// scope — such as a child process lifetime —
-    /// rather than only that it constructed one.
-    #[cfg(test)]
-    pub(crate) fn progress_suspension_depth(&self) -> usize {
-        self.pause_state.lock().unwrap().count
-    }
-
     /// Serialize append-only snapshots with prompt ownership. Holding this lock
     /// through the write prevents a prompt from starting between the check and
     /// the heartbeat's output.

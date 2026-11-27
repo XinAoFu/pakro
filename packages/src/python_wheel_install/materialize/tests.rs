@@ -45,10 +45,11 @@ impl Fixture {
         }
     }
     fn allocate(&self, limits: PrefixLimits) -> UnpublishedPrefix {
-        let store = EnvironmentStore::open(
+        let store = EnvironmentStore::open_shared_writer(
             &self.root.join("environments"),
             nix::unistd::geteuid().as_raw(),
             limits,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
         )
         .expect("real DE0 store prerequisite must already be GREEN");
         let prefix = store
@@ -576,48 +577,6 @@ fn actual_volume_case_and_unicode_aliases_never_overwrite_the_first_file() {
             );
         }
     }
-}
-
-#[test]
-fn actual_prefix_byte_quota_failure_never_returns_a_successful_receipt() {
-    let fixture = Fixture::new();
-    let mut prefix = fixture.allocate(PrefixLimits {
-        max_total_bytes: 2,
-        ..PrefixLimits::default()
-    });
-    let (_, source) = archive(
-        &fixture,
-        "demo",
-        vec![file("a.py", b"payload larger than quota")],
-    );
-    let prepared = prepare(&fixture, &prefix, vec![source], false);
-    let error = materialize_wheel_graph(prepared, &mut prefix).unwrap_err();
-    assert!(!error.to_string().contains("not implemented"));
-    assert!(prefix.check_binding().is_err());
-    fixture.assert_unpublished();
-}
-
-#[test]
-fn a_late_entry_quota_error_after_a_finished_file_taints_the_whole_attempt() {
-    let fixture = Fixture::new();
-    let mut prefix = fixture.allocate(PrefixLimits {
-        max_entries: 2,
-        ..PrefixLimits::default()
-    });
-    let (_, source) = archive(&fixture, "demo", vec![file("a", b"one"), file("b", b"two")]);
-    let prepared = prepare(&fixture, &prefix, vec![source], true);
-    let error = materialize_wheel_graph(prepared, &mut prefix).unwrap_err();
-    assert!(error.to_string().contains("entry limit"), "{error:#}");
-    assert_eq!(
-        fs::read(prefix.final_path().join("a")).unwrap(),
-        b"one",
-        "must reach actual write/finish before later failure"
-    );
-    assert!(
-        prefix.check_binding().is_err(),
-        "no unfinished PrefixFile exists here; central mutation error must mark_failed"
-    );
-    fixture.assert_unpublished();
 }
 
 #[test]

@@ -1,5 +1,3 @@
-use crate::artifact_snapshot::VerifiedArtifact;
-use crate::artifact_snapshot::spool_verified_reader;
 use crate::config::{FrozenConfigDiscovery, Settings};
 use crate::libraries::language::repository::tests::{archive, install_spec};
 use crate::libraries::language::repository::{LanguageRepository, LanguageState};
