@@ -2,7 +2,7 @@
 
 Pakro 用一个共享库管理语言运行时、依赖包和项目选择。项目保留源码和配置，相同的Python和兼容包由多个项目共用。
 
-当前开发主线是CPython：精确安装、目录选用、共享依赖、统一精确锁、显式更新和项目关联管理。支持范围、平台证据及阶段审查结论以[当前计划](docs/PLAN.md)为准。
+当前开发主线是 CPython：支持预编译 Python、官方源码构建与 Conda 来源（含 Conda + PyPI 混装与受控 C/C++/Rust 扩展构建），实现精确安装、目录选用、多项目共享依赖、统一精确锁（`schema = 7` 分图锁）、显式更新和项目关联管理。支持范围、平台证据及阶段结论以 [当前计划](docs/PLAN.md) 为准。
 
 ## 使用逻辑
 
@@ -87,7 +87,7 @@ pakro ls-remote --package requests --source pypi
 pakro ls-remote --package numpy --source conda --channel conda-forge
 ```
 
-查询只读取来源元数据，不下载包或修改项目。Conda 默认查询已配置的渠道，也可用 `--channel` 限定其中一个；结果覆盖当前平台和 `noarch`。加 `--json` 可获得结构化结果；离线模式不能使用远端查询。
+查询只读取来源元数据，不下载包或修改项目。Conda 默认查询已配置的渠道，也可用 `--channel` 限定其中一个；结果覆盖当前平台和 `noarch`。加 `--json` 可获得结构化结果；Pakro 不设独立离线模式，本地已有则直接复用，需要联网但无网络时会如实报错。
 
 只删除明确指定的安装对象，例如：
 
@@ -124,39 +124,41 @@ pakro prune --dry-run
 pakro prune
 ```
 
-指定卸载中断留下的内容也由 `pakro prune` 清理。重新安装同一个对象前，需要先清理其删除残留。清理只删除原清单记录的内容；已不存在的成员视为已删除，发现清单外文件、被替换的目录或符号链接时会停止并报告具体路径。
+指定卸载中断留下的内容也由 `pakro prune` 清理。重新安装同一个对象前，需要先清理其删除残留。清理不会误删仍被引用的对象或不受管的未知目录。
 
-指定卸载和 prune 共用删除内核。`prune`、`uninstall`按本机库、清单和当前项目登记工作，不要求当前项目配置可读；根级 `-n` 同样只预览。旧版本留下的未完成删除记录不自动迁移，遇到这类记录会提示使用旧版本完成删除。
+指定卸载和 `prune` 共用同一删除机制，按本机共享库、清单和当前项目登记工作，不要求当前项目配置可读；根级 `-n` 同样只预览。
 
 ## 构建与项目文件
 
 当前从本地源码构建；独立发行下载入口和自更新尚未建立：
 
 ```sh
-cargo build --all-features
+cargo build -p pakro --all-features --bin pakro
 ./target/debug/pakro --help
 ```
 
 | 路径 | 内容 |
 | --- | --- |
 | `src/` | 程序入口、配置、三库和核心程序 |
-| `cli/` | 命令、Shell接入和终端输出 |
-| `runtimes/` | 语言发行获取、校验和运行时适配 |
-| `packages/` | 包来源、依赖求解、构建、校验和共享布局 |
-| `tests/` | 回归用例、CLI测试和验证脚本 |
+| `cli/` | 命令、Shell 接入和终端输出 |
+| `runtimes/` | Python 运行时获取、源码编译与版本适配 |
+| `packages/` | PyPI / Conda 包来源、依赖求解、原生构建与共享布局 |
+| `tests/` | Python 测试素材与辅助脚本（单元与集成测试随源码位于各 crate 内） |
 | `packaging/` | 工程打包与发布资源 |
 | `docs/PLAN.md` | 唯一进度和实施计划 |
+| `docs/执行记录.md` | 实施过程、验证结果、提交与资源处理记录 |
+| `Agent/MEMORY.md` | 跨 Agent 唯一对话记忆总汇 |
 
-开发检查直接使用Cargo和Shell，不调用产品任务命令：
+日常开发检查直接使用 Cargo：
 
 ```sh
-bash tests/scripts/p3-manual-check.sh build
+cargo check --workspace --all-features --all-targets
+cargo test --workspace --exclude pakro --all-features
 cargo fmt --all -- --check
-cargo run -p pakro-settings --example render-schema
 ```
 
-P3定向测试和生命周期验收分别使用同一脚本的`unit`、`lifecycle`组；需要按脚本提供两份指定的真实发行归档。长验证由用户终端执行，每组上限600秒。实际执行结果见PLAN，不将命令示例视为已经通过。
+长生命周期真实命令行验收用例（含本地离线包输入与 600 秒每组耗时上限）与实际通过结果见 [执行记录](docs/执行记录.md)，不将命令示例视为已通过结论。
 
-架构与工作规则见[主架构文件](docs/Pakro主架构文件与Agent规则.md)，Agent入口见[AGENTS.md](AGENTS.md)。Git提交和推送分别依据用户当次明确授权；验证规则和原基线证据见PLAN，不把旧测试通过当作当前清理后的通过。
+架构与工作规则见 [主架构文件](docs/Pakro主架构文件与Agent规则.md)，Agent 入口见 [AGENTS.md](AGENTS.md)。Git 提交和推送分别依据用户当次明确授权。
 
 项目使用[MIT许可证](LICENSE)。
