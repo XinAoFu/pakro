@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460" role="img" aria-labelledby="title desc">
+  <title id="title">Pakro：一个共享库，多个项目</title>
+  <desc id="desc">三个项目各自保存 pakro.toml，通过 pakro install 与目录选用共用同一个 Pakro 共享库中的语言、包与项目登记。</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+      .h1 { font-size: 22px; font-weight: 700; fill: #F8FAFC; }
+      .sub { font-size: 14px; fill: #94A3B8; }
+      .name { font-size: 15px; font-weight: 600; fill: #E2E8F0; }
+      .meta { font-size: 12px; fill: #64748B; }
+      .chip { font-size: 12px; }
+      .row { font-size: 14px; font-weight: 700; }
+      .note { font-size: 12px; fill: #94A3B8; }
+    </style>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#141A33"/>
+      <stop offset="1" stop-color="#0B1020"/>
+    </linearGradient>
+    <linearGradient id="lib" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FBBF24"/>
+      <stop offset="0.5" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#22D3EE"/>
+    </linearGradient>
+    <linearGradient id="wire" gradientUnits="userSpaceOnUse" x1="330" y1="0" x2="540" y2="0">
+      <stop offset="0" stop-color="#64748B" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#A5B4FC"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.78" cy="0.55" r="0.55">
+      <stop offset="0" stop-color="#6366F1" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <path id="folder" d="M0,3 a3,3 0 0 1 3,-3 h5 l2.5,3 h8.5 a3,3 0 0 1 3,3 v9 a3,3 0 0 1 -3,3 h-16 a3,3 0 0 1 -3,-3 z"/>
+  </defs>
+
+  <rect width="960" height="460" rx="24" fill="url(#card)"/>
+  <rect width="960" height="460" rx="24" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="458.5" rx="23.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+
+  <text x="40" y="56" class="sans h1">一个共享库，多个项目</text>
+  <text x="40" y="84" class="sans sub">项目目录只保存源码与 pakro.toml；相同的 Python 和兼容包在共享库里只存一份。</text>
+
+  <!-- 连线 -->
+  <g fill="none" stroke="url(#wire)" stroke-width="2" stroke-linecap="round">
+    <path d="M330,164 C440,164 430,230 540,230"/>
+    <path d="M330,272 L540,272"/>
+    <path d="M330,380 C440,380 430,314 540,314"/>
+  </g>
+  <g fill="#A5B4FC">
+    <circle cx="540" cy="230" r="4"/>
+    <circle cx="540" cy="272" r="4"/>
+    <circle cx="540" cy="314" r="4"/>
+  </g>
+  <g fill="#0B1020" stroke="#64748B" stroke-width="2">
+    <circle cx="330" cy="164" r="4"/>
+    <circle cx="330" cy="272" r="4"/>
+    <circle cx="330" cy="380" r="4"/>
+  </g>
+
+  <g class="mono" font-size="12">
+    <rect x="374" y="102" width="122" height="26" rx="13" fill="#1E2547" stroke="#818CF8" stroke-opacity="0.5"/>
+    <text x="435" y="119.5" text-anchor="middle" fill="#C7D2FE">pakro install</text>
+  </g>
+  <g class="sans" font-size="12">
+    <rect x="362" y="404" width="146" height="26" rx="13" fill="#132A33" stroke="#22D3EE" stroke-opacity="0.5"/>
+    <text x="435" y="421.5" text-anchor="middle" fill="#A5F3FC">进入目录 → 自动选用</text>
+  </g>
+
+  <!-- 项目卡片 -->
+  <g>
+    <rect x="40" y="120" width="290" height="88" rx="14" fill="#151B33" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <use href="#folder" x="60" y="139" fill="#94A3B8"/>
+    <text x="92" y="153" class="mono name">app-web/</text>
+    <text x="310" y="153" text-anchor="end" class="mono meta">pakro.toml</text>
+    <rect x="60" y="168" width="121" height="24" rx="12" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <text x="120.5" y="184" text-anchor="middle" class="mono chip" fill="#FCD34D">python 3.13.16</text>
+    <rect x="189" y="168" width="85" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+    <text x="231.5" y="184" text-anchor="middle" class="mono chip" fill="#C7D2FE">idna 3.10</text>
+  </g>
+  <g>
+    <rect x="40" y="228" width="290" height="88" rx="14" fill="#151B33" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <use href="#folder" x="60" y="247" fill="#94A3B8"/>
+    <text x="92" y="261" class="mono name">data-lab/</text>
+    <text x="310" y="261" text-anchor="end" class="mono meta">pakro.toml</text>
+    <rect x="60" y="276" width="121" height="24" rx="12" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <text x="120.5" y="292" text-anchor="middle" class="mono chip" fill="#FCD34D">python 3.13.16</text>
+    <rect x="189" y="276" width="99" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+    <text x="238.5" y="292" text-anchor="middle" class="mono chip" fill="#C7D2FE">numpy 2.5.5</text>
+  </g>
+  <g>
+    <rect x="40" y="336" width="290" height="88" rx="14" fill="#151B33" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <use href="#folder" x="60" y="355" fill="#94A3B8"/>
+    <text x="92" y="369" class="mono name">comfy-ui/</text>
+    <text x="310" y="369" text-anchor="end" class="mono meta">pakro.toml</text>
+    <rect x="60" y="384" width="121" height="24" rx="12" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.5"/>
+    <text x="120.5" y="400" text-anchor="middle" class="mono chip" fill="#FCD34D">python 3.12.15</text>
+    <rect x="189" y="384" width="106" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+    <text x="242" y="400" text-anchor="middle" class="mono chip" fill="#C7D2FE">torch 2.15.0</text>
+  </g>
+
+  <!-- 共享库 -->
+  <rect x="540" y="112" width="380" height="320" rx="18" fill="#10162C" stroke="url(#lib)" stroke-opacity="0.85" stroke-width="1.5"/>
+  <text x="564" y="148" class="sans" font-size="18" font-weight="700" fill="#F8FAFC">Pakro 共享库</text>
+  <text x="896" y="148" text-anchor="end" class="mono meta">~/.local/share/pakro</text>
+
+  <!-- 语言库 -->
+  <rect x="556" y="166" width="348" height="80" rx="12" fill="#FBBF24" fill-opacity="0.07" stroke="#FBBF24" stroke-opacity="0.35"/>
+  <path d="M584,180 L600,188 L584,196 L568,188 Z" fill="#FCD34D"/>
+  <path d="M568,188 L584,196 L584,200 L568,192 Z" fill="#F59E0B"/>
+  <path d="M584,196 L600,188 L600,192 L584,200 Z" fill="#B45309"/>
+  <text x="612" y="194" class="sans row" fill="#FCD34D">语言库</text>
+  <text x="888" y="194" text-anchor="end" class="sans note">每个版本只存一份</text>
+  <rect x="576" y="210" width="70" height="24" rx="12" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.5"/>
+  <text x="611" y="226" text-anchor="middle" class="mono chip" fill="#FCD34D">3.13.16</text>
+  <rect x="654" y="210" width="70" height="24" rx="12" fill="#FBBF24" fill-opacity="0.12" stroke="#FBBF24" stroke-opacity="0.5"/>
+  <text x="689" y="226" text-anchor="middle" class="mono chip" fill="#FCD34D">3.12.15</text>
+
+  <!-- 包库 -->
+  <rect x="556" y="254" width="348" height="80" rx="12" fill="#818CF8" fill-opacity="0.07" stroke="#818CF8" stroke-opacity="0.35"/>
+  <path d="M584,268 L600,276 L584,284 L568,276 Z" fill="#A5B4FC"/>
+  <path d="M568,276 L584,284 L584,288 L568,280 Z" fill="#6366F1"/>
+  <path d="M584,284 L600,276 L600,280 L584,288 Z" fill="#4338CA"/>
+  <text x="612" y="282" class="sans row" fill="#C7D2FE">包库</text>
+  <text x="888" y="282" text-anchor="end" class="sans note">兼容包多个项目共用</text>
+  <rect x="576" y="298" width="85" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+  <text x="618.5" y="314" text-anchor="middle" class="mono chip" fill="#C7D2FE">idna 3.10</text>
+  <rect x="669" y="298" width="99" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+  <text x="718.5" y="314" text-anchor="middle" class="mono chip" fill="#C7D2FE">numpy 2.5.5</text>
+  <rect x="776" y="298" width="106" height="24" rx="12" fill="#818CF8" fill-opacity="0.12" stroke="#818CF8" stroke-opacity="0.5"/>
+  <text x="829" y="314" text-anchor="middle" class="mono chip" fill="#C7D2FE">torch 2.15.0</text>
+
+  <!-- 项目库 -->
+  <rect x="556" y="342" width="348" height="80" rx="12" fill="#22D3EE" fill-opacity="0.07" stroke="#22D3EE" stroke-opacity="0.35"/>
+  <path d="M584,356 L600,364 L584,372 L568,364 Z" fill="#67E8F9"/>
+  <path d="M568,364 L584,372 L584,376 L568,368 Z" fill="#06B6D4"/>
+  <path d="M584,372 L600,364 L600,368 L584,376 Z" fill="#0E7490"/>
+  <text x="612" y="370" class="sans row" fill="#A5F3FC">项目库</text>
+  <text x="888" y="370" text-anchor="end" class="sans note">精确选择 · 引用保护</text>
+  <rect x="576" y="386" width="78" height="24" rx="12" fill="#22D3EE" fill-opacity="0.12" stroke="#22D3EE" stroke-opacity="0.5"/>
+  <text x="615" y="402" text-anchor="middle" class="mono chip" fill="#A5F3FC">app-web</text>
+  <rect x="662" y="386" width="85" height="24" rx="12" fill="#22D3EE" fill-opacity="0.12" stroke="#22D3EE" stroke-opacity="0.5"/>
+  <text x="704.5" y="402" text-anchor="middle" class="mono chip" fill="#A5F3FC">data-lab</text>
+  <rect x="755" y="386" width="85" height="24" rx="12" fill="#22D3EE" fill-opacity="0.12" stroke="#22D3EE" stroke-opacity="0.5"/>
+  <text x="797.5" y="402" text-anchor="middle" class="mono chip" fill="#A5F3FC">comfy-ui</text>
+</svg>
