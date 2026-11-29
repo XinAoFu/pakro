@@ -67,6 +67,23 @@ impl ProgressReport {
         }
     }
 
+    pub(crate) fn new_count_with_pad(prefix: String, pad: usize) -> ProgressReport {
+        ui::ctrlc::show_cursor_after_ctrl_c();
+        let formatted_prefix = normal_prefix(pad, &prefix);
+        let body = "{{ prefix }} {{ message | flex_fill }} {% if total %}{{ progress_bar(width=20, hide_complete=true) }} {% endif %}{{ spinner(name=\"arc\") }}";
+        let job = ProgressJobBuilder::new()
+            .body(body)
+            .prop("prefix", &formatted_prefix)
+            .prop("message", "")
+            .start();
+
+        ProgressReport {
+            job,
+            phase: Mutex::new(String::new()),
+            detail: Mutex::new(String::new()),
+        }
+    }
+
     fn render_message(&self) {
         let phase = self.phase.lock().unwrap();
         let detail = self.detail.lock().unwrap();
@@ -92,6 +109,11 @@ impl SingleReport for ProgressReport {
     fn set_detail(&self, detail: String) {
         *self.detail.lock().unwrap() = detail.replace('\r', "");
         self.render_message();
+    }
+
+    fn set_items(&self, done: u64, total: u64) {
+        self.job.progress_total(total as usize);
+        self.job.progress_current(done as usize);
     }
 
     fn inc(&self, delta: u64) {
@@ -245,6 +267,17 @@ mod tests {
         let pr = ProgressReport::new("foo".into());
         pr.set_message("message".into());
         pr.finish_with_message("message".into());
+    }
+
+    #[tokio::test]
+    async fn test_count_progress_report() {
+        let _config = Config::get().await.unwrap();
+        let pr = ProgressReport::new_count_with_pad("packages".into(), 15);
+        pr.set_items(1, 5);
+        pr.set_message("installing [1/5] unpack demo==1.0".into());
+        pr.set_items(5, 5);
+        pr.set_message("installed 5 packages (2 direct) in 1.2s".into());
+        pr.finish_with_message("installed 5 packages (2 direct) in 1.2s".into());
     }
 
     #[tokio::test]

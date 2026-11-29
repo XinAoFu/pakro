@@ -887,135 +887,200 @@ async fn install_project_packages_with_intent(
         }
         return Ok(());
     }
-    let sources = context.python_sources()?;
-    ensure!(
-        sources.registries.len() == 1,
-        "shared wheels require one public registry source"
+    let started = std::time::Instant::now();
+    let progress: std::sync::Arc<dyn pakro_util::progress::SingleReport> = std::sync::Arc::from(
+        crate::ui::multi_progress_report::MultiProgressReport::get()
+            .add_count_progress("packages"),
     );
-    let registry = &sources.registries[0];
-    let allowed = [(
-        registry.id().as_str(),
-        crate::packages::python_resolution::lock_model::canonical_registry_base_fingerprint(
-            registry.canonical_base(),
-        ),
-    )];
-    let expected_graph = if strict {
-        let graph = super::install::lock::validate_project_lock_roots(&root, &language, roots)?;
-        Some(super::install::lock::portable_graph(
-            root.model().context("strict graph model is missing")?,
-            graph,
-        )?)
-    } else {
-        None
-    };
-    drop(language);
-    // Name/version only finds candidates. Actual held METADATA must prove the
-    // complete current intent and least closure before any graph is reused.
-    if intent == PythonLockIntent::Preserve {
-        let requested = python_roots::pairs(&active);
-        let existing = ProjectRepository::open_readonly(context)?
-            .read_views()
-            .matching_package_graphs(candidate.key().fingerprint(), &requested)?;
-        let expected_fingerprint = expected_graph
-            .as_ref()
-            .map(|graph| graph.fingerprint())
-            .transpose()?;
-        let mut ready = Vec::new();
-        for graph in existing {
-            if expected_fingerprint.is_some_and(|expected| graph.fingerprint() != expected) {
-                continue;
-            }
-            if !strict && graph.nodes().iter().any(|node| node.pin.build.is_some()) {
-                continue;
-            }
-            let validation = graph
-                .validate_pins(&root, &allowed)
-                .and_then(|()| graph.validate_observed_pins(observed, &allowed));
-            if let Err(error) = validation {
-                if error
-                    .downcast_ref::<crate::libraries::project::package_graph::GraphPinMismatch>()
-                    .is_some()
+    progress.set_message(format!("checking {} declared packages", active.len()));
+    let outcome: Result<String> = async {
+        let sources = context.python_sources()?;
+        ensure!(
+            sources.registries.len() == 1,
+            "shared wheels require one public registry source"
+        );
+        let registry = &sources.registries[0];
+        let allowed = [(
+            registry.id().as_str(),
+            crate::packages::python_resolution::lock_model::canonical_registry_base_fingerprint(
+                registry.canonical_base(),
+            ),
+        )];
+        let expected_graph = if strict {
+            let graph = super::install::lock::validate_project_lock_roots(&root, &language, roots)?;
+            Some(super::install::lock::portable_graph(
+                root.model().context("strict graph model is missing")?,
+                graph,
+            )?)
+        } else {
+            None
+        };
+        drop(language);
+        // Name/version only finds candidates. Actual held METADATA must prove the
+        // complete current intent and least closure before any graph is reused.
+        if intent == PythonLockIntent::Preserve {
+            let requested = python_roots::pairs(&active);
+            let existing = ProjectRepository::open_readonly(context)?
+                .read_views()
+                .matching_package_graphs(candidate.key().fingerprint(), &requested)?;
+            let expected_fingerprint = expected_graph
+                .as_ref()
+                .map(|graph| graph.fingerprint())
+                .transpose()?;
+            let mut ready = Vec::new();
+            for graph in existing {
+                if expected_fingerprint.is_some_and(|expected| graph.fingerprint() != expected) {
+                    continue;
+                }
+                if !strict && graph.nodes().iter().any(|node| node.pin.build.is_some()) {
+                    continue;
+                }
+                let validation = graph
+                    .validate_pins(&root, &allowed)
+                    .and_then(|()| graph.validate_observed_pins(observed, &allowed));
+                if let Err(error) = validation {
+                    if error
+                        .downcast_ref::<crate::libraries::project::package_graph::GraphPinMismatch>()
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                if let Some(lease) =
+                    crate::libraries::package::lease::acquire_layout(context, *graph.layout())?
                 {
-                    continue;
+                    if !super::install::reuse::matches_complete_roots(context, &graph, &lease, roots)? {
+                        continue;
+                    }
+                    ready.push((graph, lease));
                 }
-                return Err(error);
             }
-            if let Some(lease) =
-                crate::libraries::package::lease::acquire_layout(context, *graph.layout())?
-            {
-                if !super::install::reuse::matches_complete_roots(context, &graph, &lease, roots)? {
-                    continue;
+            ensure!(
+                ready.len() <= 1,
+                "multiple shared package layouts match; refusing to select an arbitrary instance"
+            );
+            if let Some((graph, lease)) = ready.pop() {
+                let record = crate::packages::python_environment::model::PackageGraphRecord {
+                    roots: graph.roots().to_vec(),
+                    nodes: graph.nodes().to_vec(),
+                    edges: graph.edges().to_vec(),
+                };
+                let total = record.nodes.len();
+                let bytes = if strict {
+                    None
+                } else {
+                    let model = super::install::lock::project_lock_model_roots(
+                        &root,
+                        lease.language_lease(),
+                        &record,
+                        roots,
+                        &[],
+                        intent,
+                    )?;
+                    let model = if let Some(urls) = graph.source_locators() {
+                        model.with_locators(urls.clone(), Default::default())?
+                    } else {
+                        model
+                    };
+                    Some(prepare_project_document(
+                        &root,
+                        observed,
+                        lease.language_lease(),
+                        model,
+                        intent,
+                    )?)
+                };
+                drop(lease);
+                root.recheck()?;
+                drop(root);
+                let prepared = prepare_package_selection_commit_with_state(
+                    context,
+                    observed,
+                    *candidate.key(),
+                    *graph.layout(),
+                    record,
+                    expected_project,
+                )?;
+                if let Some(bytes) = bytes {
+                    commit_package_selection_with_lock(prepared, &lock_path, &bytes)?;
+                } else {
+                    commit_package_selection(prepared)?;
                 }
-                ready.push((graph, lease));
+                return Ok(format_install_summary(
+                    total,
+                    active.len(),
+                    total,
+                    0,
+                    0,
+                    started.elapsed(),
+                ));
             }
         }
-        ensure!(
-            ready.len() <= 1,
-            "multiple shared package layouts match; refusing to select an arbitrary instance"
-        );
-        if let Some((graph, lease)) = ready.pop() {
-            let record = crate::packages::python_environment::model::PackageGraphRecord {
-                roots: graph.roots().to_vec(),
-                nodes: graph.nodes().to_vec(),
-                edges: graph.edges().to_vec(),
-            };
-            let bytes = if strict {
-                None
-            } else {
-                let model = super::install::lock::project_lock_model_roots(
-                    &root,
-                    lease.language_lease(),
-                    &record,
-                    roots,
-                    &[],
-                    intent,
-                )?;
-                let model = if let Some(urls) = graph.source_locators() {
-                    model.with_locators(urls.clone(), Default::default())?
-                } else {
-                    model
-                };
-                Some(prepare_project_document(
-                    &root,
-                    observed,
-                    lease.language_lease(),
-                    model,
-                    intent,
-                )?)
-            };
-            drop(lease);
-            root.recheck()?;
-            drop(root);
-            let prepared = prepare_package_selection_commit_with_state(
-                context,
-                observed,
-                *candidate.key(),
-                *graph.layout(),
-                record,
-                expected_project,
-            )?;
-            if let Some(bytes) = bytes {
-                commit_package_selection_with_lock(prepared, &lock_path, &bytes)?;
-            } else {
-                commit_package_selection(prepared)?;
-            }
-            return Ok(());
+        let language = LanguageRepository::open_readonly(context)?
+            .acquire_by_key(candidate.key())?
+            .context("project Python is not Ready")?;
+        resolve_and_commit(
+            context,
+            observed,
+            language,
+            root,
+            roots,
+            active.len(),
+            intent,
+            expected_project,
+            preferred_pins,
+            progress.clone(),
+            started,
+        )
+        .await
+    }
+    .await;
+    match outcome {
+        Ok(summary) => {
+            progress.set_message(summary.clone());
+            progress.finish_with_message(summary);
+            Ok(())
+        }
+        Err(err) => {
+            progress.set_message("failed".into());
+            progress.finish_with_icon("failed".into(), pakro_util::progress::ProgressIcon::Error);
+            Err(err)
         }
     }
-    let language = LanguageRepository::open_readonly(context)?
-        .acquire_by_key(candidate.key())?
-        .context("project Python is not Ready")?;
-    resolve_and_commit(
-        context,
-        observed,
-        language,
-        root,
-        roots,
-        intent,
-        expected_project,
-        preferred_pins,
+}
+
+fn format_install_summary(
+    total: usize,
+    direct: usize,
+    reused: usize,
+    installed: usize,
+    downloaded_bytes: u64,
+    elapsed: std::time::Duration,
+) -> String {
+    let secs = elapsed.as_secs_f64();
+    if installed == 0 && downloaded_bytes == 0 {
+        return format!("reused {total} shared packages ({direct} direct) in {secs:.1}s");
+    }
+    let mut parts = vec![format!("{direct} direct")];
+    if reused > 0 {
+        parts.push(format!("{reused} reused"));
+        if installed > 0 {
+            parts.push(format!("{installed} new"));
+        }
+    }
+    if downloaded_bytes > 0 {
+        parts.push(format!(
+            "{} downloaded",
+            crate::packages::python_resolution::source::registry_depot::format_byte_size(
+                downloaded_bytes
+            )
+        ));
+    }
+    format!(
+        "installed {total} packages ({}) in {secs:.1}s",
+        parts.join(", ")
     )
-    .await
 }
 
 fn prepare_project_document(
@@ -1035,21 +1100,25 @@ fn prepare_project_document(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_and_commit(
     context: &OperationContext,
     observed: &ObservedProjectInputs,
     language: crate::libraries::language::lease::LanguageLease,
     root: crate::packages::python_resolution::lock_session::BoundPythonLock,
     roots: &[PythonRoot],
+    direct_count: usize,
     intent: PythonLockIntent,
     expected_project: &ExpectedProjectState,
     preferred_pins: Vec<crate::packages::python_resolution::lock_model::ContentPin>,
-) -> Result<()> {
+    progress: std::sync::Arc<dyn pakro_util::progress::SingleReport>,
+    started: std::time::Instant,
+) -> Result<String> {
     use crate::packages::python_resolution::candidate_policy::{
         CandidatePolicy, Prereleases, Sdists, Yanked,
     };
     use crate::packages::python_resolution::source::registry_depot::{
-        RegistryDepotContext, RegistryEndpoint, RegistryRootScope,
+        RegistryDepotContext, RegistryEndpoint, RegistryProgressTracker, RegistryRootScope,
     };
     use crate::programs::shared::commit::{
         commit_package_selection, commit_package_selection_with_lock,
@@ -1096,6 +1165,7 @@ async fn resolve_and_commit(
             transport: &route,
         },
     }];
+    let tracker = std::sync::Arc::new(RegistryProgressTracker::new(progress.clone()));
     let registry_context = RegistryDepotContext {
         preferred_pins,
         client: &client,
@@ -1125,6 +1195,7 @@ async fn resolve_and_commit(
         cache_root: &cache,
         scratch_root: &scratch,
         deadline: context.policy().deadline,
+        progress: Some(tracker.clone()),
     };
     let graph = super::install::resolve::resolve_project_roots(
         context,
@@ -1192,9 +1263,17 @@ async fn resolve_and_commit(
         inputs.push((fact, source));
     }
     ensure!(by_name.is_empty(), "closed package source is missing");
-    let layout = crate::libraries::package::layouts::prepare_layout_with_sources(
-        context, &language, graph_key, inputs,
+    let total_packages = record.nodes.len();
+    let (layout, stats) = crate::libraries::package::layouts::prepare_layout_with_sources_and_progress(
+        context,
+        &language,
+        graph_key,
+        inputs,
+        Some(progress.as_ref()),
     )?;
+    progress.set_message(format!(
+        "writing pakro.lock & committing selection ({total_packages} packages)"
+    ));
     evidence.recheck(tokio::time::Instant::from_std(context.policy().deadline))?;
     observed.recheck()?;
     let layout_key = layout.key();
@@ -1220,7 +1299,14 @@ async fn resolve_and_commit(
     if let Some(changes) = changes {
         print_update_changes(context, changes)?;
     }
-    Ok(())
+    Ok(format_install_summary(
+        total_packages,
+        direct_count,
+        stats.reused,
+        stats.installed,
+        tracker.downloaded_bytes(),
+        started.elapsed(),
+    ))
 }
 
 fn update_change_report(
@@ -1587,6 +1673,22 @@ mod tests {
         assert!(!root.join("data").exists());
         assert!(!root.join("cache").exists());
         assert_eq!(std::fs::read_dir(&project).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn install_summary_reports_fresh_partial_and_full_reuse_clearly() {
+        assert_eq!(
+            format_install_summary(85, 34, 85, 0, 0, Duration::from_millis(200)),
+            "reused 85 shared packages (34 direct) in 0.2s"
+        );
+        assert_eq!(
+            format_install_summary(85, 34, 0, 85, 642_149_580, Duration::from_millis(48_200)),
+            "installed 85 packages (34 direct, 612.4 MiB downloaded) in 48.2s"
+        );
+        assert_eq!(
+            format_install_summary(85, 34, 70, 15, 44_145_049, Duration::from_millis(6_400)),
+            "installed 85 packages (34 direct, 70 reused, 15 new, 42.1 MiB downloaded) in 6.4s"
+        );
     }
 }
 

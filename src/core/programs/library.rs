@@ -85,6 +85,8 @@ pub struct ProjectEntry {
     pub accessible: bool,
     pub revision: u64,
     pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language_version: Option<String>,
     pub packages: Vec<String>,
 }
 

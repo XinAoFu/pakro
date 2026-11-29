@@ -347,6 +347,7 @@ impl Fixture {
             cache_root: &self.cache,
             scratch_root: &self.scratch,
             deadline: Instant::now() + Duration::from_secs(5),
+            progress: None,
         }
     }
     fn no_publish(&self) {

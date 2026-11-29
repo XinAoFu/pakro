@@ -313,6 +313,79 @@ impl RegistryDepotLimits {
     }
 }
 
+pub(crate) struct RegistryProgressTracker {
+    report: std::sync::Arc<dyn pakro_util::progress::SingleReport>,
+    indices: std::sync::atomic::AtomicUsize,
+    files: std::sync::atomic::AtomicUsize,
+    bytes: std::sync::atomic::AtomicU64,
+}
+
+impl RegistryProgressTracker {
+    pub(crate) fn new(report: std::sync::Arc<dyn pakro_util::progress::SingleReport>) -> Self {
+        Self {
+            report,
+            indices: std::sync::atomic::AtomicUsize::new(0),
+            files: std::sync::atomic::AtomicUsize::new(0),
+            bytes: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn downloaded_bytes(&self) -> u64 {
+        self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn status_prefix(&self) -> String {
+        let indices = self.indices.load(std::sync::atomic::Ordering::Relaxed);
+        let files = self.files.load(std::sync::atomic::Ordering::Relaxed);
+        let bytes = self.bytes.load(std::sync::atomic::Ordering::Relaxed);
+        if files == 0 {
+            format!("resolving ({indices} indices)")
+        } else {
+            format!(
+                "resolving ({indices} indices, {files} wheels, {})",
+                format_byte_size(bytes)
+            )
+        }
+    }
+
+    fn fetching_index(&self, name: &str) {
+        self.indices
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.report
+            .set_message(format!("{} index {name}", self.status_prefix()));
+    }
+
+    fn downloading_file(&self, filename: &str) {
+        self.report
+            .set_message(format!("{} download {filename}", self.status_prefix()));
+    }
+
+    fn finished_file(&self, filename: &str, size: u64) {
+        self.files
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.bytes
+            .fetch_add(size, std::sync::atomic::Ordering::Relaxed);
+        self.report
+            .set_message(format!("{} fetched {filename}", self.status_prefix()));
+    }
+}
+
+pub(crate) fn format_byte_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct RegistryDepotContext<'a> {
     pub(crate) client: &'a SimpleIndexClient,
@@ -331,6 +404,7 @@ pub(crate) struct RegistryDepotContext<'a> {
     pub(crate) cache_root: &'a Path,
     pub(crate) scratch_root: &'a Path,
     pub(crate) deadline: Instant,
+    pub(crate) progress: Option<std::sync::Arc<RegistryProgressTracker>>,
 }
 
 /// The local key is issued only while inserting a genuine immutable project.
@@ -1182,6 +1256,9 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             .map_err(|_| RegistryDepotError::InvalidConfiguration)?;
         for endpoint_index in self.source_order.clone() {
             self.tick()?;
+            if let Some(progress) = &self.context.progress {
+                progress.fetching_index(name.as_str());
+            }
             let endpoint = &self.context.endpoints[endpoint_index];
             let lookup = fetch_registry_project_at_deadline(
                 self.context.client,
@@ -1424,6 +1501,9 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             file_index: file.file_index,
         };
         let filename = selected.filename().to_owned();
+        if let Some(progress) = &self.context.progress {
+            progress.downloading_file(&filename);
+        }
         let reference = selected_file_ref(&selected, limits.lock)
             .map_err(|_| RegistryDepotError::IdentityMismatch)?;
         let endpoint = &self.context.endpoints[entry.endpoint];
@@ -1582,6 +1662,9 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             MetadataObservation::Build(BuildOwner::Fresh(owner)) => owner.size(),
             MetadataObservation::Build(BuildOwner::Locked(owner)) => owner.size(),
         };
+        if let Some(progress) = &self.context.progress {
+            progress.finished_file(&filename, size);
+        }
         self.retained_bytes = self
             .retained_bytes
             .checked_add(size)

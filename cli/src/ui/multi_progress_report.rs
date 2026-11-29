@@ -187,6 +187,16 @@ impl MultiProgressReport {
         }
     }
 
+    pub(crate) fn add_count_progress(&self, prefix: &str) -> Box<dyn SingleReport> {
+        if self.quiet {
+            Box::new(QuietReport::new())
+        } else if self.use_progress_ui {
+            Box::new(ProgressReport::new_count_with_pad(prefix.to_string(), 15))
+        } else {
+            Box::new(VerboseReport::new_with_pad(prefix.to_string(), 15))
+        }
+    }
+
     pub(crate) fn add_with_options(&self, prefix: &str, dry_run: bool) -> Box<dyn SingleReport> {
         if self.quiet {
             progress_trace!(

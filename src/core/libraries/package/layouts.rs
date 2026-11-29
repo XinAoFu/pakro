@@ -129,13 +129,30 @@ pub(super) fn startup_environment(prefix: &Path) -> Result<String> {
     ))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BatchInstallStats {
+    pub(crate) reused: usize,
+    pub(crate) installed: usize,
+}
+
 /// Prepare and publish a closed wheel batch while retaining its external dependencies.
 pub(crate) fn prepare_package_batch(
     context: &OperationContext,
     language: &LanguageLease,
-    mut sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
+    sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
     external: &[super::lease::PackageLease],
 ) -> Result<Vec<super::lease::PackageLease>> {
+    prepare_package_batch_with_progress(context, language, sources, external, None)
+        .map(|(packages, _)| packages)
+}
+
+fn prepare_package_batch_with_progress(
+    context: &OperationContext,
+    language: &LanguageLease,
+    mut sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
+    external: &[super::lease::PackageLease],
+    progress: Option<&dyn pakro_util::progress::SingleReport>,
+) -> Result<(Vec<super::lease::PackageLease>, BatchInstallStats)> {
     ensure!(
         context.policy().writes.libraries,
         "operation policy forbids package library writes"
@@ -164,15 +181,22 @@ pub(crate) fn prepare_package_batch(
             "shared graph has an absent dependency"
         );
     }
+    let total = sources.len();
+    if let Some(progress) = progress {
+        progress.set_items(0, total as u64);
+    }
     // Existing objects retain actual SH; every missing object retains its
     // original allocation EX until the complete closed group is published.
     // This also covers legal dependency cycles without exposing an unprotected
     // interval in which a concurrent remover could erase a new dependency.
-    let (mut existing, pending) = language
+    let (mut existing, pending, stats) = language
         .with_package_materialization(|scope| {
             let mut existing = Vec::new();
             let mut pending = Vec::new();
-            for (facts, source) in sources {
+            let mut stats = BatchInstallStats::default();
+            for (index, (facts, source)) in sources.into_iter().enumerate() {
+                let done = index + 1;
+                let pkg_label = format!("{}=={}", facts.name, facts.version);
                 let archive = match source {
                     SharedRegistryPackageSource::Existing(lease) => {
                         lease.check_binding()?;
@@ -181,13 +205,29 @@ pub(crate) fn prepare_package_batch(
                             "published package language differs from the selected source"
                         );
                         if lease.manifest().facts == facts {
+                            if let Some(progress) = progress {
+                                progress.set_message(format!(
+                                    "installing [{done}/{total}] reuse {pkg_label}"
+                                ));
+                                progress.set_items(done as u64, total as u64);
+                            }
+                            stats.reused += 1;
                             existing.push(lease);
                         } else {
+                            if let Some(progress) = progress {
+                                progress.set_message(format!(
+                                    "installing [{done}/{total}] copy {pkg_label}"
+                                ));
+                            }
                             pending.push(
                                 super::tree::prepare_package_inputs_from_existing_in_batch(
                                     context, scope, facts, lease,
                                 )?,
                             );
+                            if let Some(progress) = progress {
+                                progress.set_items(done as u64, total as u64);
+                            }
+                            stats.installed += 1;
                         }
                         continue;
                     }
@@ -205,14 +245,30 @@ pub(crate) fn prepare_package_batch(
                             && lease.manifest().language == Some(scope.language().key().fingerprint()),
                         "conflicting package facts or language binding"
                     );
+                    if let Some(progress) = progress {
+                        progress.set_message(format!(
+                            "installing [{done}/{total}] reuse {pkg_label}"
+                        ));
+                        progress.set_items(done as u64, total as u64);
+                    }
+                    stats.reused += 1;
                     existing.push(lease);
                 } else {
+                    if let Some(progress) = progress {
+                        progress.set_message(format!(
+                            "installing [{done}/{total}] unpack {pkg_label}"
+                        ));
+                    }
                     pending.push(super::tree::prepare_package_inputs_in_batch(
                         context, scope, facts, archive,
                     )?);
+                    if let Some(progress) = progress {
+                        progress.set_items(done as u64, total as u64);
+                    }
+                    stats.installed += 1;
                 }
             }
-            Ok((existing, pending))
+            Ok((existing, pending, stats))
         })
         .wrap_err("preparing package members under the held language")?;
     // The complete language inventory has been checked again before any
@@ -274,7 +330,7 @@ pub(crate) fn prepare_package_batch(
     }
     packages.sort_by_key(|p| p.manifest().key());
     for package in external { package.check_binding()?; }
-    Ok(packages)
+    Ok((packages, stats))
 }
 
 #[cfg(test)]
@@ -295,14 +351,27 @@ pub(crate) fn prepare_layout(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn prepare_layout_with_sources(
     context: &OperationContext,
     language: &LanguageLease,
     graph: [u8; 32],
     sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
 ) -> Result<LayoutLease> {
+    prepare_layout_with_sources_and_progress(context, language, graph, sources, None)
+        .map(|(lease, _)| lease)
+}
+
+pub(crate) fn prepare_layout_with_sources_and_progress(
+    context: &OperationContext,
+    language: &LanguageLease,
+    graph: [u8; 32],
+    sources: Vec<(PackageFacts, SharedRegistryPackageSource)>,
+    progress: Option<&dyn pakro_util::progress::SingleReport>,
+) -> Result<(LayoutLease, BatchInstallStats)> {
     context.checkpoint()?;
     language.check_binding()?;
+    let total = sources.len();
     let mut held = Vec::new();
     for (facts, source) in &sources {
         if let SharedRegistryPackageSource::Existing(package) = source {
@@ -327,11 +396,21 @@ pub(crate) fn prepare_layout_with_sources(
         if let Some(existing) = acquire_layout_with_held_inputs(context, key, language, &held)
             .wrap_err("validating an existing shared layout with held members")?
         {
-            return Ok(existing);
+            return Ok((
+                existing,
+                BatchInstallStats {
+                    reused: total,
+                    installed: 0,
+                },
+            ));
         }
     }
     drop(held);
-    let packages = prepare_package_batch(context, language, sources, &[])?;
+    let (packages, stats) =
+        prepare_package_batch_with_progress(context, language, sources, &[], progress)?;
+    if let Some(progress) = progress {
+        progress.set_message(format!("finalizing shared layout ({total} packages)"));
+    }
     let mut visible_files = BTreeMap::new();
     for package in &packages {
         for entry in package.manifest().storage.inventory.entries() {
@@ -507,14 +586,14 @@ pub(crate) fn prepare_layout_with_sources(
                 winner.graph() == graph && winner.language() == language.key().fingerprint(),
                 "conflicting shared layout publication: {error:#}"
             );
-            return Ok(winner);
+            return Ok((winner, stats));
         }
     }
     let lease = acquire_layout_with_held_inputs(context, key, language, &packages)
         .wrap_err("handing the published layout to its protected input group")?
         .context("published shared layout is missing")?;
     drop(packages);
-    Ok(lease)
+    Ok((lease, stats))
 }
 
 /// Read-only legacy lookup. Reserving a name cannot manufacture Ready facts.

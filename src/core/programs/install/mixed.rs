@@ -287,6 +287,7 @@ pub(crate) async fn resolve_project_wheels<'root>(
         cache_root: &cache,
         scratch_root: &scratch,
         deadline: context.policy().deadline,
+        progress: None,
     };
     let mut budget = super::build::BuildBudget::new();
     let prepared = if strict {

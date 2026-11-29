@@ -1,6 +1,6 @@
 # Pakro 跨 Agent 对话记忆总汇（唯一记忆文件）
 
-更新：2026-11-29 03:02:30 -05:00（America/New_York）。
+更新：2026-11-29 04:14:08 -05:00（America/New_York）。
 
 本文件是 Pakro 项目**唯一的跨 Agent 对话记忆汇总文件**，按**严格时间顺序**总结了用户在 **Codex、Claude Code CLI、Devin、Antigravity** 四个客户端中与本项目（含 2026-10-14 更名前的 `mise` 阶段）相关的全部 **31 个会话**。
 
@@ -30,16 +30,14 @@
 - **最新进度**：
   - 第四轮授权按 **3 → 5 → 4 → 7 → 6** 顺序的 **5 步已全部在 macOS arm64 完成并本地提交**（`2c6118bea` / `860943811` / `3d101a375` / `4ba61e794`，均未推送远端）。
   - 2026-11-27 已按用户拍板完成**全仓大瘦身、历史测试清理、文档同步与本地提交（未推送远端）**：代码与测试清理提交 **`e1931f5b7`**，文档与记忆同步提交 **`64a587771`**；目前 `main` 领先 `origin/main` 共 **6 个本地提交**，均未推送。
-  - 2026-11-27 至 2026-11-29 巡检、真机 Bug 修复、装机清理、1–15 项不合理防御性断言全清理、预算修复及报错体验改造均已完成（均本地未提交）：
-    1. **修复五处真机缺陷**：macOS 跨重启 `st_dev` 锁死、`pakro ls-remote --source pypi` 临时缓存目录权限报错、`pydantic` 历史 `.whl` 文件名导致 Simple 整页报错、单包 `max_wire_bytes` 提到 8 GiB 后与 `max_retained_bytes`（原 4 GiB）及 `BuildBudget`（原 4 GiB）不匹配（现均提至 64 GiB），以及 `candidate_policy.rs` 遇到单条历史文件非法 `requires-python`（如 `shellingham-1.0.0.dev0` 的 `">= '2.7'"`）整包报错（现改为仅跳过该畸形历史文件）。
+  - 2026-11-27 至 2026-11-29 巡检、真机 Bug 修复、装机清理、1–15 项不合理防御性断言全清理、报错体验改造、ComfyUI 真实大项目完整跑通以及装包进度条/摘要与 `pakro project ls` 精简均已完成并做**两笔本地提交**（未推送远端）：
+    1. **第一笔本地提交 `19d61732f`**：合并 5 处真机 bug 修复（macOS 跨重启 `st_dev` 锁死、`ls-remote --source pypi` 临时缓存权限、`pydantic` 历史 `.whl` 文件名、`max_retained_bytes`/`BuildBudget` 4 GiB→64 GiB、`shellingham` 历史坏 `requires-python` 单条跳过）、1–15 项防御性断言全清理，以及 `pakro-resolver`/`registry_depot`/`built.rs` 全流程报错明细改造。
     2. **本机安装、Zsh 接入与旧工具全清**：卸载 Homebrew `uv` 并删除 `~/miniforge3`（8.2 GB）、两套 `uv`/`uvx`/`kimi-cli`、`mise`/`aube`/`pip` 缓存、`~/Library/Python` 及旧 `~/.local/share/pakro`（共释放约 **12 GiB**）；`~/.zshrc` 接入 `eval "$(pakro activate zsh)"`。
-    3. **1–15 项剩余不合理防御性断言全清理**：放宽依赖标记项上限（8→256）、单包下载上限（512 MiB→8 GiB）与解析器 extra 上限（16→24）；兼容 JSON `"yanked": ""`、Simple 畸形单条/重复条目/CDN 304 与旧 `pypi.rs` 未知 `packagetype`；放宽 Wheel `METADATA`/`WHEEL`/ZIP 与 sdist tar 相对软链接及尾部字节；取消 Wheel 解压前全包预算 SHA-256 与 Sidecar 额外网络比对；取消过严 `0700`/`0600`/`nlink==1` 权限检查并删除 5 个废弃回收测试。
-    4. **全面修复安装报错体验并重装 release 版**：`pakro-resolver` 保留并翻译 PubGrub 冲突树与具体预算上限名；`registry_depot` 与 `built.rs` 在无解、超限、构建、声明错误及项目/文件下载/wheel 检查/元数据编译失败时均直接给出具体包名、文件名、冲突约束、`Requires-Python` 要求（附当前 Python 下最新兼容版本提示）、yanked/平台缺失原因及超限数值，并保持不泄露含 token 的 URL 或远端 HTTP 正文。最新验证：`cargo check --workspace --all-features --all-targets` **0 错误 0 警告**；`pakro-resolver` **104 通过 / 0 失败**；`pakro` `registry_depot` **59 通过 / 0 失败**；release 重编 **54.97 秒（0 错误 0 警告）** 并覆盖安装至 `/Users/fuxinao/.local/bin/pakro`。
-    5. 工程小遗留：`cargo fmt --all -- --check` 尚有 **118 个文件**格式未统一；`.github/workflows/test.yml` 的 `e2e` 模式仍调用已删除的 `tests/e2e/run_test`；`e1931f5b7` 留下的若干老 `r06_*`/`python_wheel_source` 废弃测试尚未清理；远端腾讯云临时目录与本机 Docker 容器/镜像需另行核对清理。
+    3. **ComfyUI 实机验收通过**：`~/Projects/ComfyUI` 在 Python `3.12.15+20261013` 下自动安装全部 **85 个包（1.7 GiB）** 并写入 `pakro.lock`（83 KB）；目录自动切换生效，`torch: 2.15.0 mps: True`，`python main.py` 正常启动 ComfyUI 0.46.0 Web 服务（`http://127.0.0.1:8188`），切出目录后 `which python` 恢复为 `python not found`。
+    4. **第二笔本地提交（装包进度条/摘要 + `project ls` 精简）**：新增计数进度条与 `RegistryProgressTracker`（解析索引/下载 wheel/累计字节/`[i/N]` 解压复用/写锁全过程实时刷新与耗时摘要）；`pakro project ls` 精简为单行 `UUID  路径  python=3.12.15+20261013  packages=85  registered`（`project status` 同步精简）。验证：`cargo check --workspace --all-features --all-targets` **0 错误 0 警告**；新增与相关单测 **71 通过 / 0 失败**（`ui::progress_report` 4、`programs::python` 6、`registry_depot` 59、`--bin pakro cli::project` 2）；release 重编 **55.88 秒（0 错误 0 警告）** 已覆盖安装至 `/Users/fuxinao/.local/bin/pakro`，实测 `pakro project ls` 输出干净。
+    5. 工程小遗留：`cargo fmt --all -- --check` 尚有格式未统一；`.github/workflows/test.yml` 的 `e2e` 模式仍调用已删除的 `tests/e2e/run_test`；`e1931f5b7` 留下的若干老 `r06_*`/`python_wheel_source` 废弃测试尚未清理；远端腾讯云临时目录与本机 Docker 容器/镜像需另行核对清理。
 - **当前待决事项**：
-  1. **ComfyUI 完整安装已跑通！**（2026-11-29 02:58:46）：`~/Projects/ComfyUI` 已在 Python `3.12.15+20261013` 下成功安装全部 **85 个包**（34 直接 + 51 传递，共 1.7 GiB，含 `torch 2.15.0`、`torchvision 0.29.2`、`transformers 5.24.1`、`scipy 1.18.1`、`av 19.0.2`、`shellingham 1.5.4` 等），生成 83 KB `pakro.lock` 并完成项目登记；待用户在终端验证 `which python` / 导入核心包 / 启动 ComfyUI。
-  2. 新暴露两项体验问题待用户决定是否优化：① `pakro install` 在下载和安装 Python 包阶段全程无任何进度提示、装完也无汇总行，大项目容易让用户误以为卡死；② `pakro project ls` 会把 85 个包的完整哈希全部拼在一行刷屏。
-  3. 本轮所有真机 bug 修复、1–15 项清理、报错体验修复及文档改动均尚未 `git commit`，加上 `main` 上已领先 `origin/main` 的 6 个提交均未 `git push`，待用户明确授权是否提交与推送。
+  1. 本地 `main` 目前领先 `origin/main` 共 **8 个本地提交**（均未推送远端），等待用户明确授权是否 `git push` 及后续开发方向。
 
 ---
 
@@ -77,7 +75,7 @@
 | 28 | 2026-11-08 01:45 -05:00 | 2026-11-09 19:30 -05:00 | Devin | `claude-opus-5-5-max` | 用户 15 / 助手 14 | 监理 check/coding 第二、三轮、拍板删除简化与建 GitHub 仓库 | `sparkling-alto` |
 | 29 | 2026-11-12 00:24 -05:00 | 2026-11-12 00:24 -05:00 | Devin | `swe-2-high` | 用户 1 / 助手 0 | 请求检查项目状态（发出后中断，无回复） | `sustaining-river` |
 | 30 | 2026-11-21 03:44 -05:00 | 2026-11-27 09:03 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` → `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 用户 17 / 助手 17 | 全仓检查、汇总记忆、打通第 4–5 步提交、任务 10–13 审计及全仓瘦身/清 tests/文档同步本地提交 | `dee23633` |
-| 31 | 2026-11-27 09:12 -05:00 | 2026-11-29 03:02 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 用户 13 / 助手 13 | 巡检、修五处真机 bug、装机清旧工具、全清理 1–15 项断言、修报错体验，并首次完整跑通 ComfyUI（85 包 / 1.7 GiB）安装 | `d30678ec` |
+| 31 | 2026-11-27 09:12 -05:00 | 2026-11-29 04:14 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 用户 14 / 助手 14 | 巡检、修五处真机 bug、装机清旧工具、全清理 1–15 项断言、修报错体验、跑通 ComfyUI（85 包 + MPS 启动），补进度条/摘要与 `project ls` 精简并做两笔本地提交 | `d30678ec` |
 
 ---
 
@@ -353,8 +351,8 @@
   - **11-27 08:59–09:03（`Gemini 4 Neon (XHigh)`）**：用户授权本地 `git commit`、清理 `tests/` 历史废弃文件并同步更新 `docs/PLAN.md`、`docs/执行记录.md` 与 `README.md`（未授权 `git push`）；已清理 `tests/`（585 → 34 文件，验证保留素材单测 4/4 通过且全仓检查 0 错误 0 警告）、完成代码与测试清理本地提交 **`e1931f5b7`**，随后同步更新四份文档并本地提交。
 - **未决项**：本地 `main` 分支包含第四轮与本次全仓瘦身的本地提交（均未推送远端），待用户决定是否执行 `git push` 及下一步工作重点。
 
-#### #31 | 2026-11-27 09:12 -05:00 → 2026-11-29 03:02 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 巡检、修五处真机 bug、装机清旧工具、全清理 1–15 项断言、修报错体验，并首次完整跑通 ComfyUI（85 包 / 1.7 GiB）安装
-- **会话 ID**：`d30678ec-e17e-4cdd-b4c9-87f40eadd48b`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 13 / 助手 13
+#### #31 | 2026-11-27 09:12 -05:00 → 2026-11-29 04:14 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 巡检、修五处真机 bug、装机清旧工具、全清理 1–15 项断言、修报错体验、跑通 ComfyUI（85 包 + MPS 启动），补进度条/摘要与 `project ls` 精简并做两笔本地提交
+- **会话 ID**：`d30678ec-e17e-4cdd-b4c9-87f40eadd48b`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 14 / 助手 14
 - **核心讨论**：
   - 11-27 09:12–11:06：巡检项目现状；用户要求编译安装 `pakro` 并全量清除本机其他 Python 包管理工具（`conda`/`uv`/`mise` 等）。装机试读旧库抓出 macOS 跨重启 `st_dev` 锁死 bug，用户拍板“先修 bug，再接入终端，删除范围就是全删”。
   - 11-28 03:07–10:02：用户要求找综合性 Python 大项目自行跑命令试用 `pakro`；交付 ComfyUI 方案后，用户在第 2 步先后抓出 `ls-remote --source pypi` 临时目录 `0755` 权限报错与 `pydantic` 历史 `.whl` 整页报错。用户拍板取消不合规 `.whl` 整页报错规则，并要求盘点全仓剩余不合理防御性断言。
@@ -362,7 +360,8 @@
   - 11-29 00:04–00:08：用户在 `~/Projects/ComfyUI` 补入 `pydantic` 并执行 `time pakro install`，Python `3.11.17+20261013` 顺利安装验证通过，但包解析报 `pakro ERROR native Python constraints have no solution`。查明 `numpy==2.5.5`、`scipy==1.18.1`、`av==19.0.2` 均要求 `Python >= 3.12`，且 Pakro 丢弃了 PubGrub 冲突树，已给用户切换 `3.12.15+20261013` 的命令。
   - 11-29 01:39–02:03：用户将 `~/Projects/ComfyUI/pakro.toml` 换为 `3.12.15+20261013` 并执行 `time pakro install`，Python 3.12.15 验证通过后立刻报 `pakro ERROR registry coordination budget exceeded`。用户拍板“把报错体验修复了”。排查发现前轮把单文件下载上限 `max_wire_bytes` 提到 8 GiB 后，配套的 `max_retained_bytes` 仍是 4 GiB，导致首个 wheel 预留 `2 × 8 GiB = 16 GiB > 4 GiB` 直接失败。
   - 11-29 02:44–02:49：用户重跑 ComfyUI `time pakro install`，新报错精准定位到 `shellingham: invalid candidate policy input`。核查 PyPI 确认 `shellingham-1.0.0.dev0`（2018 年）带有非法 `"requires-python": ">= '2.7'"`，`candidate_policy.rs` 逐条校验整个包页时遇单条坏记录直接判死整个包；随即按第 4 项“单条畸形历史记录跳过”原则修复并补回归测试，重编重装 release 版。
-  - 11-29 02:59–03:02：用户在 `~/Projects/ComfyUI` 运行 `time pakro install` 后贴出只显示 `reuse shared Python 3.12.15+20261013` 一行的输出；只读核查确认安装实际已于 **02:58:46 全部完成**（共享库写入全部 **85 个包 / 1.7 GiB**、生成 83 KB `pakro.lock` 并登记项目），之所以看起来像卡住是因为包解析/下载/安装阶段全程无进度输出且完成后无总结行。已向用户告知成功并提供验证与启动 ComfyUI 的命令，同时指出安装进度黑盒与 `pakro project ls` 长哈希刷屏两处体验问题。
+  - 11-29 02:59–03:02：用户重跑 ComfyUI 安装全部成功（85 包 / 1.7 GiB / 83 KB `pakro.lock`），暴露装包全程静默无进度条与 `pakro project ls` 刷屏两项体验问题。
+  - 11-29 04:02–04:14：用户实测验证 `torch: 2.15.0 mps: True`、`python main.py` 正常启动 ComfyUI 0.46.0 Web 服务且切目录秒级自动切换生效；用户授权先本地提交（`19d61732f`），再补齐装包实时进度条/完成摘要与 `pakro project ls` 精简显示并测试后做第二笔本地提交，同时询问 `pakro` 安装路径、共享库结构与 `g-<uuidv7>` 命名缘由。
 - **产出与结果**：
   - **五处真机 Bug 修复（本地未提交）**：① macOS 跨重启 `st_dev` 锁死（`pakro-store` + `language/publication.rs` + `reclaim/object.rs`）；② `ls-remote --source pypi` 临时目录权限（`remote_packages.rs:27` 补 `.join("simple")`）；③ `pydantic` 历史 `.whl` 改为归入 `HistoricalFormat` 跳过（`simple/facts.rs`）；④ `RegistryDepotLimits::default().max_retained_bytes` 与 `BuildBudget` 累计/复制字节上限由 `4 GiB` 提至 `64 GiB`；⑤ `candidate_policy.rs` 遇到单条历史文件无法解析的 `requires-python`/版本号/wheel 标签时仅跳过该条文件，不再整包失败（并补 `malformed_historical_requires_python_skips_only_that_file` 回归测试）。
   - **装机、接入 Zsh 与全量清除旧工具**：安装 release 版至 `/Users/fuxinao/.local/bin/pakro`、切换 `~/.zshrc` 为 `eval "$(pakro activate zsh)"` 并删除 `miniforge3`、两套 `uv`/`kimi-cli`、`mise`/`aube`/`pip` 缓存、`~/Library/Python` 及旧 `~/.local/share/pakro`（共释放约 12 GiB）。
@@ -375,8 +374,9 @@
   - **全面修复解析与安装报错体验（本地未提交）**：
     - `pakro-resolver`（`python_native.rs`、`provider.rs`、`active_policy.rs`）：新增迭代版 `explain_no_solution` 将 PubGrub 冲突树翻译为真实包名、版本与约束条件；所有 `Limit` 标明具体预算上限项名。
     - `pakro`（`registry_depot.rs`、`built.rs`）：`NoSolution` 结合求解器冲突明细、Conda 固定版本说明及索引原始文件回查，直接给出 `Requires-Python` 要求、当前 Python 版本与最新兼容版本提示、yanked 或无当前平台 wheel 原因；`Limit`/`InvalidRoot`/`CandidatePolicy`/`Build` 及项目获取/文件下载/wheel 检查/元数据编译失败全部带上包名、文件名和具体数值，且不泄露含 token 的 URL 或远端 HTTP 正文。
-  - **验证与重装**：`cargo check --workspace --all-features --all-targets` **0 错误 0 警告**（6.21s）；`pakro-resolver` **104 通过 / 0 失败**；`pakro` `registry_depot` **59 通过 / 0 失败**（3.32s）；`cargo build --release` **54.97s（0 错误 0 警告）** 已覆盖安装至 `/Users/fuxinao/.local/bin/pakro`。已同步写入 `docs/执行记录.md`。
-- **未决项**：用户现可在 `~/Projects/ComfyUI` 直接重跑 `time pakro install` 实测 Python 3.12 + 34 包安装；本轮所有改动均在本地未提交，本地 `main` 另有 6 笔提交未推送，等待用户明确授权 `git commit` / `git push`。
+  - **新增装包实时进度条、完成摘要与 `pakro project ls` 精简显示**：`progress_report.rs`/`multi_progress_report.rs` 新增计数型进度条；`registry_depot.rs`/`layouts.rs`/`programs/python.rs` 补齐解析索引、下载 wheel/字节数、`[i/N]` 复用或解压、布局生成及最终耗时摘要；`query/projects.rs` 与 `cli/src/commands/project.rs` 将 `project ls` 精简为单行版本+包数格式。
+  - **两笔本地提交与最终验证**：第一笔提交 **`19d61732f`**（65 文件）；第二笔提交包含进度条/摘要、`project ls` 精简与文档同步；最终 `cargo check --workspace --all-features --all-targets` **0 错误 0 警告**，71 项定向单测全部通过，release 版重编（55.88s）已覆盖安装至 `/Users/fuxinao/.local/bin/pakro`，实测 `pakro project ls` 正常。已同步写入 `docs/执行记录.md`。
+- **未决项**：本地 `main` 领先 `origin/main` 共 8 个提交（均未 `git push`），等待用户后续指令与是否推送授权。
 
 ---
 
