@@ -2,7 +2,7 @@
 
 Pakro 用一个共享库管理语言运行时、依赖包和项目选择。项目保留源码和配置，相同的Python和兼容包由多个项目共用。
 
-当前开发主线是 CPython：支持预编译 Python、官方源码构建与 Conda 来源（含 Conda + PyPI 混装与受控 C/C++/Rust 扩展构建），实现精确安装、目录选用、多项目共享依赖、统一精确锁（`schema = 7` 分图锁）、显式更新和项目关联管理。支持范围、平台证据及阶段结论以 [当前计划](docs/PLAN.md) 为准。
+当前已发布 macOS Apple Silicon (`arm64`) 的 CPython 阶段发行版（`v0.1.0`）：支持预编译 Python、官方源码构建与 Conda 来源（含 Conda + PyPI 混装与受控 C/C++/Rust 扩展构建），实现精确安装、目录选用、多项目共享依赖、统一精确锁（`schema = 7` 分图锁）、显式更新和项目关联管理。
 
 ## 安装与 Shell 接入
 
@@ -90,7 +90,7 @@ python = { version = "3.13.16", source = "source" }
 
 随后仍用`pakro install`。工具默认从已安装程序中查找，也可在`[settings.python.build.tools]`指定`cc`、`cxx`、`ar`、`linker`、`make`等实际路径，在`[settings.python.build]`指定`sdk`或`sysroot`。源码解释器使用普通release/GIL配方，不默认安装pip；当前运行时配方保留普通标准库，省略CPython自身回归套件和测试扩展，配方事实可在`pakro installs ls`中查看。
 
-工具链、SDK、配方和实际输出分别进入构建记录；已有锁恢复时不静默换工具或接受不同产物。构建继续受文件、网络和子进程清理边界约束。各平台实际完成情况以PLAN为准。
+工具链、SDK、配方和实际输出分别进入构建记录；已有锁恢复时不静默换工具或接受不同产物。构建继续受文件、网络和子进程清理边界约束。
 
 ## 常用查询与删除
 
@@ -170,10 +170,7 @@ cargo build --profile serious -p pakro --all-features --bin pakro
 | `runtimes/` | Python 运行时获取、源码编译与版本适配 |
 | `packages/` | PyPI / Conda 包来源、依赖求解、原生构建与共享布局 |
 | `tests/` | Python 测试素材与辅助脚本（单元与集成测试随源码位于各 crate 内） |
-| `packaging/` | 工程打包与发布资源 |
-| `docs/PLAN.md` | 唯一进度和实施计划 |
-| `docs/执行记录.md` | 实施过程、验证结果、提交与资源处理记录 |
-| `Agent/MEMORY.md` | 跨 Agent 唯一对话记忆总汇 |
+| `Formula/` | Homebrew 安装描述文件（`pakro.rb`） |
 
 日常开发检查直接使用 Cargo：
 
@@ -183,8 +180,4 @@ cargo test --workspace --exclude pakro --all-features
 cargo fmt --all -- --check
 ```
 
-长生命周期真实命令行验收用例（含本地离线包输入与 600 秒每组耗时上限）与实际通过结果见 [执行记录](docs/执行记录.md)，不将命令示例视为已通过结论。
-
-架构与工作规则见 [主架构文件](docs/Pakro主架构文件与Agent规则.md)，Agent 入口见 [AGENTS.md](AGENTS.md)。Git 提交和推送分别依据用户当次明确授权。
-
-项目使用[MIT许可证](LICENSE)。
+项目使用 [MIT 许可证](LICENSE)。

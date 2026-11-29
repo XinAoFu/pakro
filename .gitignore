@@ -31,14 +31,18 @@ megalinter-reports/
 .dev/
 
 .vscode/
+/.idea/
 testResults.xml
 .pakro/*
 # pakro lock writes npm dependency graphs here; pakro.lock references them.
 !.pakro/locks/
 comment.md
 
-
 .obsidian/
 
-# Local signing material
-packaging/resources/keys/*.key
+# Local project docs and multi-agent collaboration files (kept locally, not pushed)
+/docs/
+/Agent/
+/AGENTS.md
+/CLAUDE.md
+/.codex/

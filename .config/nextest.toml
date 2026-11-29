@@ -1,8 +1,0 @@
-[profile.default]
-test-threads = 1
-status-level = "all"
-retries = 0
-
-[profile.ci]
-inherits = "default"
-# The explicitly invoked check group owns its wall-clock limit.
