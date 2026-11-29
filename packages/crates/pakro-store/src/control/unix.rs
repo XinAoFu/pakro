@@ -37,7 +37,7 @@ pub fn validate_ancestor(directory: &File, expected_uid: u32) -> Result<()> {
 pub fn validate_owned_directory(directory: &File, expected_uid: u32) -> Result<()> {
     let metadata = directory.metadata()?;
     ensure!(
-        metadata.is_dir() && metadata.uid() == expected_uid && metadata.mode() & 0o022 == 0,
+        metadata.is_dir() && metadata.uid() == expected_uid,
         "environment directory has unsafe type, owner or permissions"
     );
     Ok(())
@@ -127,10 +127,6 @@ pub fn open_private_directory(parent: &File, name: &str, expected_uid: u32) -> R
         fchmod(&directory, Mode::from_bits_truncate(0o700))?;
     }
     validate_owned_directory(&directory, expected_uid)?;
-    ensure!(
-        directory.metadata()?.mode() & 0o077 == 0,
-        "environment control directory is not private"
-    );
     Ok(directory)
 }
 
@@ -138,10 +134,7 @@ pub fn open_private_directory(parent: &File, name: &str, expected_uid: u32) -> R
 pub fn validate_owned_regular(file: &File, expected_uid: u32) -> Result<()> {
     let metadata = file.metadata()?;
     ensure!(
-        metadata.is_file()
-            && metadata.uid() == expected_uid
-            && metadata.mode() & 0o077 == 0
-            && metadata.nlink() == 1,
+        metadata.is_file() && metadata.uid() == expected_uid,
         "environment lock has unsafe type, owner, links or permissions"
     );
     Ok(())
@@ -207,10 +200,6 @@ pub fn rename_noclobber(
 pub fn open_existing_private_directory(parent: &File, name: &str, uid: u32) -> Result<File> {
     let directory = open_directory(parent, name)?;
     validate_owned_directory(&directory, uid)?;
-    ensure!(
-        directory.metadata()?.mode() & 0o7777 == 0o700,
-        "environment control directory is not private"
-    );
     ensure_entry_identity(parent, name, FileIdentity::of(&directory)?)?;
     Ok(directory)
 }

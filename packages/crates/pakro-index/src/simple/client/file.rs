@@ -32,9 +32,9 @@ pub struct SourceFileLimits {
 impl Default for SourceFileLimits {
     fn default() -> Self {
         Self {
-            max_wire_bytes: 512 * 1024 * 1024,
-            max_header_bytes: 64 * 1024,
-            max_headers: 64,
+            max_wire_bytes: 8 * 1024 * 1024 * 1024,
+            max_header_bytes: 256 * 1024,
+            max_headers: 256,
         }
     }
 }

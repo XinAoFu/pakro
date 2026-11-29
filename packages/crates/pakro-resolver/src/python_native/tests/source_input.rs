@@ -293,9 +293,9 @@ fn requires_python_rejection_precedes_source_input_and_source_fields_share_the_l
             ..Default::default()
         },
     ] {
-        assert_eq!(
-            solve_step(&[req("demo", "")], &depot, limits).unwrap_err(),
-            NativeSolveError::Limit
-        );
+        assert!(matches!(
+            solve_step(&[req("demo", "")], &depot, limits),
+            Err(NativeSolveError::Limit(_))
+        ));
     }
 }

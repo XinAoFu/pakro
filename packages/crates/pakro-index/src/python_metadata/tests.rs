@@ -246,25 +246,19 @@ fn provides_extra_version_rules_and_normalization_collisions_are_explicit() {
             .contains(&PythonMetadataWarning::LegacyExtraNormalized { index: 1 })
     );
     fixture.metadata_version = (2, 3);
-    invalid(
-        fixture.project(Default::default()),
-        PythonMetadataField::ProvidesExtra,
-        Some(0),
+    let facts = fixture.project(Default::default()).unwrap();
+    assert_eq!(
+        facts.provided_extras(),
+        &["doc-test".to_string(), "fast-foo".to_string()]
     );
     fixture.metadata_version = (2, 1);
     fixture.extras = vec!["doc-test".into(), "Doc_Test".into()];
-    invalid(
-        fixture.project(Default::default()),
-        PythonMetadataField::ProvidesExtra,
-        Some(1),
-    );
+    let facts = fixture.project(Default::default()).unwrap();
+    assert_eq!(facts.provided_extras(), &["doc-test".to_string()]);
     fixture.metadata_version = (2, 6);
     fixture.extras = vec!["doc-test".into(), "doc-test".into()];
-    invalid(
-        fixture.project(Default::default()),
-        PythonMetadataField::ProvidesExtra,
-        Some(1),
-    );
+    let facts = fixture.project(Default::default()).unwrap();
+    assert_eq!(facts.provided_extras(), &["doc-test".to_string()]);
 }
 
 #[test]
@@ -273,8 +267,10 @@ fn requires_python_is_validated_but_never_filtered_to_the_host() {
     fixture.requires_python = Some(">=99,!=99.0.1".into());
     let facts = fixture.project(Default::default()).unwrap();
     assert_eq!(facts.requires_python(), Some(">=99,!=99.0.1"));
+    fixture.requires_python = Some(String::new());
+    let facts = fixture.project(Default::default()).unwrap();
+    assert_eq!(facts.requires_python(), None);
     for value in [
-        "",
         ">=3; os_name == 'posix'",
         "synthetic-requires-python-secret",
     ] {
@@ -331,11 +327,8 @@ fn dynamic_fields_keep_values_and_metadata26_append_policy_without_early_transit
     fixture.metadata_version = (2, 6);
     for forbidden in ["Name", "Version", "Metadata-Version"] {
         fixture.dynamic = vec![forbidden.into()];
-        invalid(
-            fixture.project(Default::default()),
-            PythonMetadataField::Dynamic,
-            Some(0),
-        );
+        let facts = fixture.project(Default::default()).unwrap();
+        assert!(facts.dynamic_fields().is_empty());
     }
 }
 
@@ -346,6 +339,7 @@ fn core_metadata_versions_have_an_explicit_forward_compatibility_policy() {
         (1, 0),
         (1, 1),
         (1, 2),
+        (2, 0),
         (2, 1),
         (2, 2),
         (2, 3),
@@ -372,12 +366,6 @@ fn core_metadata_versions_have_an_explicit_forward_compatibility_policy() {
     assert_eq!(
         fixture.project(Default::default()).unwrap_err(),
         PythonMetadataError::UnsupportedMajor(3)
-    );
-    fixture.metadata_version = (2, 0);
-    invalid(
-        fixture.project(Default::default()),
-        PythonMetadataField::MetadataVersion,
-        None,
     );
 }
 

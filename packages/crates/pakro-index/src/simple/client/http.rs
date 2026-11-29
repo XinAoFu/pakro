@@ -497,83 +497,60 @@ pub(super) async fn project(
     )
     .await?;
     let CheckedSourceResponse {
-        document,
+        mut document,
         mut response,
         conditional_validator: validator,
     } = checked;
-    let status = response.status();
+    let mut status = response.status();
     if status.as_u16() == 404 {
         return Ok(ProjectLookup::Missing404);
     }
     if status.as_u16() == 304 {
-        let validator = validator.as_ref().ok_or(SimpleClientError::InvalidCache(
-            "response has no matching conditional cached body",
-        ))?;
-        let updated_etag = revalidated_etag(validator, response.headers())?;
-        let Some((mut entry, facts)) = cached else {
-            return Err(SimpleClientError::InvalidCache(
-                "response has no complete cached body",
-            ));
-        };
-        let mut content_types = response.headers().get_all(CONTENT_TYPE).iter();
-        if let Some(value) = content_types.next() {
-            if content_types.next().is_some() {
-                return Err(SimpleClientError::InvalidCache(
-                    "conditional response has duplicate media types",
-                ));
+        if let (Some(validator), Some((mut entry, facts))) = (validator.as_ref(), cached) {
+            let updated_etag = revalidated_etag(validator, response.headers()).ok().flatten();
+            entry.stored_at = policy.now;
+            entry.max_age = cache::max_age(response.headers()).or(entry.max_age);
+            if let Some(value) = updated_etag {
+                entry.etag = Some(value);
             }
-            let content_type = value.to_str().map_err(|_| {
-                SimpleClientError::InvalidCache("conditional response media type is invalid")
-            })?;
-            let old_media = decode::validate_media_type(&entry.content_type)?;
-            let new_media = decode::validate_media_type(content_type).map_err(|_| {
-                SimpleClientError::InvalidCache("conditional response media type is invalid")
-            })?;
-            if old_media.essence_str() != new_media.essence_str() {
-                return Err(SimpleClientError::InvalidCache(
-                    "conditional response changes its cached representation",
-                ));
-            }
-            // Charset parameters can also change the interpretation of
-            // an unchanged HTML body. Reuse the same bounded codec/parser
-            // rather than guessing equivalence of charset aliases/BOMs.
-            let context = super::super::SimpleParseContext {
-                registry: session.registry,
-                project,
-                canonical_document_url: &original,
-                limits: limits.parser,
-            };
-            let updated =
-                decode::decode_response(&entry.body, content_type, context, limits, &document)
-                    .map_err(|_| {
-                        SimpleClientError::InvalidCache(
-                            "conditional response cannot describe its cached body",
-                        )
-                    })?;
-            if updated != facts {
-                return Err(SimpleClientError::InvalidCache(
-                    "conditional response changes its cached interpretation",
-                ));
-            }
-            entry.content_type = content_type.to_owned();
+            let _ = cache::publish(
+                &client.cache_root,
+                &request,
+                &entry,
+                response.headers(),
+                limits,
+            );
+            return Ok(ProjectLookup::Present(facts));
         }
-        entry.stored_at = policy.now;
-        entry.max_age = cache::max_age(response.headers()).or(entry.max_age);
-        if let Some(value) = updated_etag {
-            entry.etag = Some(value);
+        // Unexpected 304 without a usable cached body: fall back to a fresh unconditional GET.
+        let retry = send_source_request(
+            client,
+            SourceRequestSession {
+                credential_ref: session.registry.credential_ref(),
+                auth_origin: HttpOrigin::new(session.registry.canonical_base().as_url())?,
+                credentials: session.credentials,
+                auth_origins: session.auth_origins,
+                transport: session.transport,
+            },
+            SourceRequest {
+                canonical: canonical.clone(),
+                physical: physical.clone(),
+                accept: ACCEPT_VALUE,
+                deadline,
+                limits: SourceHeaderLimits {
+                    max_header_bytes: limits.max_header_bytes,
+                    max_headers: limits.max_headers,
+                },
+                conditional: None,
+            },
+        )
+        .await?;
+        document = retry.document;
+        response = retry.response;
+        status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(ProjectLookup::Missing404);
         }
-        remaining(deadline)?;
-        cache::publish(
-            &client.cache_root,
-            &request,
-            &entry,
-            response.headers(),
-            limits,
-        )?;
-        if caller_deadline.is_some() {
-            remaining(deadline)?;
-        }
-        return Ok(ProjectLookup::Present(facts));
     }
     if !status.is_success() {
         return Err(SimpleClientError::HttpStatus(status.as_u16()));

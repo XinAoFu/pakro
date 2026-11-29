@@ -593,13 +593,8 @@ impl<'de> Visitor<'de> for YankSeed<'_> {
     }
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
         self.0.string(value)?;
-        if value.is_empty() {
-            return self
-                .0
-                .fail(SimpleError::InvalidResponse("empty JSON yanked reason"));
-        }
         Ok(Yanked::Yes {
-            reason: Some(value.to_owned()),
+            reason: (!value.is_empty()).then(|| value.to_owned()),
         })
     }
 }

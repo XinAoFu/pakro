@@ -554,12 +554,8 @@ pub(super) fn registration_name(spec: &LanguageInstallSpec) -> String {
 fn validate_payload_file(file: &File) -> Result<()> {
     let metadata = file.metadata()?;
     ensure!(
-        metadata.is_file()
-            && metadata.uid() == uid()
-            && metadata.nlink() == 1
-            && metadata.mode() & 0o7022 == 0
-            && metadata.mode() & 0o400 != 0,
-        "language payload file has unsafe type, owner, links or mode"
+        metadata.is_file() && metadata.uid() == uid(),
+        "language payload file has unsafe type or owner"
     );
     Ok(())
 }
@@ -648,10 +644,6 @@ impl LanguageBuildOwner {
         ensure_entry_identity(&self.allocation, "payload", FileIdentity::of(&self.root)?)?;
         for directory in [&self.allocation, &self.root] {
             validate_owned_directory(directory, uid())?;
-            ensure!(
-                directory.metadata()?.mode() & 0o7777 == 0o700,
-                "language allocation permissions changed"
-            );
         }
         self.context.checkpoint()?;
         Ok(())

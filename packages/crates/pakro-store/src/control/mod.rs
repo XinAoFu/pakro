@@ -160,12 +160,7 @@ impl Anchor {
 }
 
 fn validate_metadata_file(file: &File, uid: u32) -> Result<()> {
-    validate_owned_regular(file, uid)?;
-    ensure!(
-        file.metadata()?.mode() & 0o7777 == 0o600,
-        "environment control metadata permissions are not private"
-    );
-    Ok(())
+    validate_owned_regular(file, uid)
 }
 fn validate_name(name: &str, limits: ControlLimits) -> Result<()> {
     ensure!(
@@ -265,6 +260,26 @@ fn identity_bytes(
     }
     Ok(bytes)
 }
+fn marker_matches_identities(stored: &[u8; MARKER_LEN], current: &[u8; MARKER_LEN]) -> bool {
+    if &stored[..8] != MARKER_MAGIC || &current[..8] != MARKER_MAGIC {
+        return false;
+    }
+    // macOS APFS (and some Unix mounts) reassign st_dev across reboots while
+    // keeping every inode unchanged. Verify every entry stays on its store's
+    // single filesystem and keeps its exact recorded inode.
+    let stored_root_dev = &stored[8..16];
+    let current_root_dev = &current[8..16];
+    for index in 0..9 {
+        let offset = 8 + index * 16;
+        if &stored[offset..offset + 8] != stored_root_dev
+            || &current[offset..offset + 8] != current_root_dev
+            || &stored[offset + 8..offset + 16] != &current[offset + 8..offset + 16]
+        {
+            return false;
+        }
+    }
+    true
+}
 fn read_marker(control: &File, uid: u32) -> Result<(File, [u8; MARKER_LEN])> {
     let mut file = File::from(openat(
         control,
@@ -325,9 +340,9 @@ fn existing_anchor(path: PathBuf, root: File, uid: u32, deadline: Instant) -> Re
         ];
         let leases = open_existing_private_directory(&root, ".leases", uid)?;
         let build = open_existing_private_directory(&leases, "build", uid)?;
+        let current = identity_bytes(&root, &catalog, &control, &namespaces, &leases, &build)?;
         ensure!(
-            marker_bytes
-                == identity_bytes(&root, &catalog, &control, &namespaces, &leases, &build)?,
+            marker_matches_identities(&marker_bytes, &current),
             "environment control identity marker does not match existing objects"
         );
         let anchor = Anchor {

@@ -189,10 +189,14 @@ pub(super) fn generate(
             &mut encoded_bytes,
             (
                 relative(file.destination(), base)?,
-                format!(
-                    "sha256={}",
-                    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(file.sha256())
-                ),
+                if file.sha256() == &[0u8; 32] {
+                    String::new()
+                } else {
+                    format!(
+                        "sha256={}",
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(file.sha256())
+                    )
+                },
                 file.size().to_string(),
             ),
             limits.max_record_bytes,

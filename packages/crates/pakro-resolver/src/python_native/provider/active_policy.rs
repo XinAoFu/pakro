@@ -33,7 +33,12 @@ impl<'a> ActiveGraph<'a> {
         usage: &mut PolicyUsage,
         limits: NativePolicyLimits,
     ) -> Result<(), Stop> {
-        charge(&mut usage.propagation, 1, limits.max_propagation_steps)?;
+        charge(
+            &mut usage.propagation,
+            1,
+            limits.max_propagation_steps,
+            "policy.max_propagation_steps",
+        )?;
         let raw = match (&request.constraint, specifier) {
             (RequirementConstraint::Version(raw), Some(spec)) => {
                 let index = selected.get(&request.name).ok_or(Stop::Invalid)?;
@@ -62,10 +67,17 @@ impl<'a> ActiveGraph<'a> {
             _ => return Err(Stop::Invalid),
         };
         if !self.origins.contains(&origin) {
-            charge(&mut usage.references, 1, limits.max_active_references)?;
+            charge(
+                &mut usage.references,
+                1,
+                limits.max_active_references,
+                "policy.max_active_references",
+            )?;
             self.origins.insert(origin);
             let constraints = self.constraints.entry(request.name.clone()).or_default();
-            constraints.try_reserve(1).map_err(|_| Stop::Limit)?;
+            constraints
+                .try_reserve(1)
+                .map_err(|_| Stop::Limit("allocation"))?;
             constraints.push(ActiveVersionConstraint { origin, raw });
         }
         let index = *selected.get(&request.name).ok_or(Stop::Invalid)?;
@@ -81,7 +93,12 @@ impl<'a> ActiveGraph<'a> {
             return Err(Stop::Invalid);
         }
         for extra in &request.requested_extras {
-            charge(&mut usage.propagation, 1, limits.max_propagation_steps)?;
+            charge(
+            &mut usage.propagation,
+            1,
+            limits.max_propagation_steps,
+            "policy.max_propagation_steps",
+        )?;
             changed |= node.extras.insert(extra.clone());
         }
         if changed && self.queued.insert(request.name.clone()) {
@@ -123,20 +140,35 @@ fn derive_active<'a>(
     while let Some(name) = graph.queue.pop_front() {
         provider.tick()?;
         graph.queued.remove(&name);
-        charge(&mut usage.propagation, 1, limits.max_propagation_steps)?;
+        charge(
+            &mut usage.propagation,
+            1,
+            limits.max_propagation_steps,
+            "policy.max_propagation_steps",
+        )?;
         let node = graph.nodes.get(&name).ok_or(Stop::Invalid)?;
         let key = provider.candidate(&name, node.index)?.key;
         let metadata = provider.metadata(key)?;
         let data: &'a CandidateMetadata = metadata.data;
         let extras = node.extras.clone();
         for (index, dependency) in data.dependencies.iter().enumerate() {
-            charge(&mut usage.propagation, 1, limits.max_propagation_steps)?;
+            charge(
+            &mut usage.propagation,
+            1,
+            limits.max_propagation_steps,
+            "policy.max_propagation_steps",
+        )?;
             let active = match (&dependency.extra_truth, &metadata.truths[index]) {
                 (None, None) => true,
                 (Some(truth), Some(view)) => {
                     let mut mask = 0usize;
                     for (bit, extra) in truth.extra_names.iter().enumerate() {
-                        charge(&mut usage.propagation, 1, limits.max_propagation_steps)?;
+                        charge(
+            &mut usage.propagation,
+            1,
+            limits.max_propagation_steps,
+            "policy.max_propagation_steps",
+        )?;
                         if extras.contains(extra) {
                             mask |= 1usize << bit;
                         }
@@ -184,11 +216,21 @@ pub(super) fn run(
     }
     let mut usage = PolicyUsage::default();
     loop {
-        charge(&mut usage.rounds, 1, limits.max_rounds).map_err(|_| NativeSolveError::Limit)?;
+        charge(
+            &mut usage.rounds,
+            1,
+            limits.max_rounds,
+            "policy.max_rounds",
+        )
+        .map_err(|_| NativeSolveError::Limit("policy.max_rounds"))?;
         let resolved = pubgrub::resolve(&provider, Package::Root, 0usize);
         let assignment = match resolved {
             Ok(assignment) => assignment,
-            Err(PubGrubError::NoSolution(_)) => return Err(NativeSolveError::NoSolution),
+            Err(PubGrubError::NoSolution(tree)) => {
+                return Err(NativeSolveError::NoSolution(explain_no_solution(
+                    &provider, &tree,
+                )));
+            }
             Err(
                 PubGrubError::ErrorRetrievingDependencies { source, .. }
                 | PubGrubError::ErrorChoosingVersion { source, .. }
@@ -219,7 +261,7 @@ pub(super) fn run(
             let mut candidates = Vec::new();
             candidates
                 .try_reserve_exact(project.len())
-                .map_err(|_| NativeSolveError::Limit)?;
+                .map_err(|_| NativeSolveError::Limit("allocation"))?;
             for candidate in project {
                 if let Err(stop) = provider.tick() {
                     return stopped(stop);
@@ -262,7 +304,9 @@ pub(super) fn run(
                     }
                     let mut alternative = None;
                     for (index, candidate) in candidates.iter().enumerate() {
-                        provider.tick().map_err(|_| NativeSolveError::Limit)?;
+                        provider
+                            .tick()
+                            .map_err(|_| NativeSolveError::Limit("max_solver_calls"))?;
                         if candidate.candidate.key == key {
                             if candidate.metadata.is_none_or(|data| data.rejection.is_some()) {
                                 return Err(NativeSolveError::InvalidInput);
@@ -272,7 +316,9 @@ pub(super) fn run(
                         }
                     }
                     let alternative = alternative.ok_or(NativeSolveError::InvalidInput)?;
-                    provider.text(name).map_err(|_| NativeSolveError::Limit)?;
+                    provider
+                        .text(name)
+                        .map_err(|_| NativeSolveError::Limit("max_total_utf8_bytes"))?;
                     retry_preference = Some((name.clone(), alternative));
                     rejected = Some(position);
                     break;
@@ -286,18 +332,27 @@ pub(super) fn run(
                     return Ok(SolveStep::NeedMetadata(key));
                 }
                 Err(ActivePolicyError::InvalidInput) => return Err(NativeSolveError::InvalidInput),
-                Err(ActivePolicyError::Limit) => return Err(NativeSolveError::Limit),
+                Err(ActivePolicyError::Limit) => {
+                    return Err(NativeSolveError::Limit("policy.callback_limit"));
+                }
             }
         }
         if let Some(rejected_position) = rejected {
-            charge(&mut usage.terms, graph.nodes.len(), limits.max_nogood_terms)
-                .map_err(|_| NativeSolveError::Limit)?;
+            charge(
+                &mut usage.terms,
+                graph.nodes.len(),
+                limits.max_nogood_terms,
+                "policy.max_nogood_terms",
+            )
+            .map_err(|_| NativeSolveError::Limit("policy.max_nogood_terms"))?;
             let mut terms = Vec::new();
             terms
                 .try_reserve_exact(graph.nodes.len())
-                .map_err(|_| NativeSolveError::Limit)?;
+                .map_err(|_| NativeSolveError::Limit("allocation"))?;
             for (name, node) in graph.nodes {
-                provider.text(&name).map_err(|_| NativeSolveError::Limit)?;
+                provider
+                    .text(&name)
+                    .map_err(|_| NativeSolveError::Limit("max_total_utf8_bytes"))?;
                 terms.push((name, node.index));
             }
             // A witness may change any node: a different parent can make the
@@ -313,7 +368,7 @@ pub(super) fn run(
                 .nogoods
                 .borrow_mut()
                 .try_reserve(1)
-                .map_err(|_| NativeSolveError::Limit)?;
+                .map_err(|_| NativeSolveError::Limit("allocation"))?;
             // Advice for other projects remains useful while this immutable
             // input snapshot retries another policy rejection. It never
             // changes a range, and every assignment is evaluated again.
@@ -328,7 +383,7 @@ pub(super) fn run(
         let mut nodes = Vec::new();
         nodes
             .try_reserve_exact(graph.nodes.len())
-            .map_err(|_| NativeSolveError::Limit)?;
+            .map_err(|_| NativeSolveError::Limit("allocation"))?;
         for (name, node) in graph.nodes {
             let candidate = provider
                 .candidate(&name, node.index)

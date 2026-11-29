@@ -79,10 +79,10 @@ pub struct PythonRequirementLimits {
 impl Default for PythonRequirementLimits {
     fn default() -> Self {
         Self {
-            max_input_bytes: 16 * 1024,
-            max_requested_extras: 128,
-            max_syntax_tokens: 256,
-            max_marker_comparisons: 64,
+            max_input_bytes: 128 * 1024,
+            max_requested_extras: 512,
+            max_syntax_tokens: 4096,
+            max_marker_comparisons: 256,
             marker: PythonMarkerLimits::default(),
         }
     }

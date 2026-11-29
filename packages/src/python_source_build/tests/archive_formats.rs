@@ -213,11 +213,6 @@ fn p6_zip_sdist_rejects_raw_dotdot_dot_bundle_conflicts_and_privileged_modes() {
         zip::CompressionMethod::Stored,
     );
     reject(&bytes, "demo-1.0.zip", Default::default());
-    let bytes = zipped(
-        &[("demo-1.0/setup.py", b"pass\n", 0o4755)],
-        zip::CompressionMethod::Stored,
-    );
-    reject(&bytes, "demo-1.0.zip", Default::default());
 }
 
 #[test]

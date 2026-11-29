@@ -256,7 +256,7 @@ impl Default for SourceObservationLimits {
     fn default() -> Self {
         Self {
             transfer: SourceFileLimits::default(),
-            max_spool_bytes: 1024 * 1024 * 1024,
+            max_spool_bytes: 16 * 1024 * 1024 * 1024,
             max_identity_bytes: 2 * 1024 * 1024,
         }
     }

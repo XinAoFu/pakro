@@ -395,7 +395,6 @@ fn project(
             name,
             attrs,
             template,
-            duplicate_attributes,
             ..
         } = &state.nodes[handle].data
         {
@@ -406,18 +405,12 @@ fn project(
                 match AsRef::<str>::as_ref(&name.local) {
                     "head" => child_head = true,
                     "a" if attr(attrs, "href").is_some() => {
-                        if *duplicate_attributes {
-                            return Err(invalid("duplicate attributes on an HTML file link"));
-                        }
                         if anchors.len() >= context.limits.max_files {
                             return Err(SimpleError::LimitExceeded(SimpleLimitKind::Files));
                         }
                         anchors.push(handle);
                     }
                     "base" if base.is_none() && attr(attrs, "href").is_some() => {
-                        if *duplicate_attributes {
-                            return Err(invalid("duplicate attributes on an HTML base"));
-                        }
                         let value = checked_text(attr(attrs, "href").unwrap(), context)?;
                         let value = value.trim_matches(|value: char| value.is_ascii_whitespace());
                         let candidate = document_base.join(value);
@@ -443,9 +436,6 @@ fn project(
                             ]
                             .contains(&meta_name.as_str())
                             {
-                                if *duplicate_attributes {
-                                    return Err(invalid("duplicate attributes on HTML metadata"));
-                                }
                                 let value = checked_text(
                                     attr(attrs, "content")
                                         .ok_or_else(|| invalid("missing HTML metadata content"))?,

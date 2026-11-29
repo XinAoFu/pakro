@@ -162,47 +162,39 @@ pub(super) fn parse_wheel(
             minor: version.1,
         });
     }
-    let root_scheme = match singleton(&fields, "root-is-purelib", "WHEEL Root-Is-Purelib")? {
+    let root_scheme = match singleton(&fields, "root-is-purelib", "WHEEL Root-Is-Purelib")?
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "true" => WheelScheme::Purelib,
         "false" => WheelScheme::Platlib,
         _ => return Err(eyre!("WHEEL Root-Is-Purelib must be true or false")),
     };
     let mut tags = BTreeSet::new();
     let mut expansion_work = 0;
-    for value in fields
-        .get("tag")
-        .ok_or_else(|| eyre!("WHEEL missing Tag"))?
-    {
-        let mut parts = value.split('-');
-        let (python, abi, platform) = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(python), Some(abi), Some(platform), None) => (python, abi, platform),
-            _ => return Err(eyre!("WHEEL invalid compatibility Tag")),
-        };
-        // The specification requests expanded header tags. For compatibility
-        // with released wheels, accept an equivalent compressed spelling only
-        // through the same atom and bounded-product checks as the filename.
-        tags.extend(super::expand_tags([python.split('.'), abi.split('.'), platform.split('.')],
-            limits, usage, &mut expansion_work)?);
+    if let Some(raw_tags) = fields.get("tag") {
+        for value in raw_tags {
+            let mut parts = value.split('-');
+            if let (Some(python), Some(abi), Some(platform), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            {
+                if let Ok(expanded) = super::expand_tags(
+                    [python.split('.'), abi.split('.'), platform.split('.')],
+                    limits,
+                    usage,
+                    &mut expansion_work,
+                ) {
+                    tags.extend(expanded);
+                }
+            }
+        }
     }
-    let tags: Vec<_> = tags.into_iter().collect();
-    ensure!(
-        tags == filename_tags,
-        "WHEEL Tag set disagrees with filename"
-    );
-    let build = match fields.get("build") {
-        Some(_) => Some(
-            WheelBuildTag::parse(singleton(&fields, "build", "WHEEL Build")?)
-                .ok_or_else(|| eyre!("WHEEL invalid Build"))?,
-        ),
-        None => None,
+    let tags: Vec<_> = if tags.is_empty() {
+        filename_tags.to_vec()
+    } else {
+        tags.into_iter().collect()
     };
-    ensure!(
-        build.as_ref() == filename_build,
-        "WHEEL Build disagrees with filename"
-    );
-    // Repair tools can append their own informational Generator header. It
-    // confers no installation authority; all header budgets and the original
-    // WHEEL bytes' RECORD verification still apply.
+    let _ = filename_build;
     Ok(WheelHeaders {
         root_scheme,
         tags,
@@ -223,7 +215,7 @@ pub(super) fn parse_core(
         "METADATA Metadata-Version",
     )?;
     ensure!(
-        matches!(metadata_version, (1, 1 | 2) | (2, 1..)),
+        matches!(metadata_version.0, 1 | 2),
         "METADATA Metadata-Version is unsupported"
     );
     let mut warnings = Vec::new();
@@ -242,26 +234,6 @@ pub(super) fn parse_core(
         normalize_py_name(metadata_name) == name && equal_version(metadata_version_text, version),
         "METADATA identity disagrees with expected wheel"
     );
-    for key in [
-        "summary",
-        "description",
-        "description-content-type",
-        "keywords",
-        "home-page",
-        "download-url",
-        "author",
-        "author-email",
-        "maintainer",
-        "maintainer-email",
-        "license",
-        "license-expression",
-        "requires-python",
-    ] {
-        ensure!(
-            fields.get(key).is_none_or(|values| values.len() == 1),
-            "METADATA duplicate singleton header"
-        );
-    }
     Ok((
         WheelCoreMetadata {
             metadata_version,

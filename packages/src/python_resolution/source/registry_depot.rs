@@ -79,40 +79,66 @@ pub(crate) enum RegistryDepotError {
     NotImplemented,
     #[error("registry coordination limits must be positive")]
     InvalidLimits,
-    #[error("registry coordination budget exceeded")]
-    Limit,
+    #[error("registry coordination budget exceeded: {0}")]
+    Limit(String),
     #[error("registry coordination deadline expired")]
     Deadline,
     #[error("registry coordination configuration is inconsistent")]
     InvalidConfiguration,
-    #[error("an original Python root declaration is invalid")]
-    InvalidRoot,
+    #[error("invalid Python requirement declaration: {0}")]
+    InvalidRoot(String),
     #[error("a root marker cannot be evaluated in its explicit scope")]
     RootMarker,
     #[error("the actual project lock is no longer current")]
     Revoked,
-    #[error("registry project acquisition failed: {0}")]
-    Project(#[source] SourceResolutionError),
-    #[error("registry candidate policy failed")]
-    CandidatePolicy,
-    #[error("registry file acquisition failed: {0}")]
-    FreshAcquisition(#[source] FreshPinError),
-    #[error("registry wheel inspection failed: {0}")]
-    FreshWheel(#[source] FreshWheelError),
-    #[error("registry advertised metadata verification failed: {0}")]
-    Sidecar(#[source] FreshSidecarError),
-    #[error("registry locked file acquisition failed: {0}")]
-    LockedAcquisition(#[source] LockedReplayError),
-    #[error("registry locked wheel inspection failed: {0}")]
-    LockedWheel(#[source] LockedMetadataError),
-    #[error("registry dependency metadata compilation failed: {0}")]
-    MetadataInput(#[source] MetadataInputError),
-    #[error("registry source build preparation or output verification failed")]
-    Build,
-    #[error("native Python constraints have no solution")]
-    NoSolution,
+    #[error("registry project acquisition failed for {package}: {source}")]
+    Project {
+        package: String,
+        #[source]
+        source: SourceResolutionError,
+    },
+    #[error("registry candidate policy failed: {0}")]
+    CandidatePolicy(String),
+    #[error("registry file acquisition failed for {file}: {source}")]
+    FreshAcquisition {
+        file: String,
+        #[source]
+        source: FreshPinError,
+    },
+    #[error("registry wheel inspection failed for {file}: {source}")]
+    FreshWheel {
+        file: String,
+        #[source]
+        source: FreshWheelError,
+    },
+    #[error("registry advertised metadata verification failed for {file}: {source}")]
+    Sidecar {
+        file: String,
+        #[source]
+        source: FreshSidecarError,
+    },
+    #[error("registry locked file acquisition failed for {file}: {source}")]
+    LockedAcquisition {
+        file: String,
+        #[source]
+        source: LockedReplayError,
+    },
+    #[error("registry locked wheel inspection failed for {file}: {source}")]
+    LockedWheel {
+        file: String,
+        #[source]
+        source: LockedMetadataError,
+    },
+    #[error("registry dependency metadata compilation failed for {package}: {source}")]
+    MetadataInput {
+        package: String,
+        #[source]
+        source: MetadataInputError,
+    },
+    #[error("registry source build preparation or output verification failed: {0}")]
+    Build(String),
     #[error("native Python constraints have no solution: {0}")]
-    MixedNoSolution(String),
+    NoSolution(String),
     #[error("registry candidate identity is inconsistent")]
     IdentityMismatch,
 }
@@ -202,7 +228,7 @@ impl Default for RegistryDepotLimits {
             max_candidates: 65536,
             max_metadata: 8192,
             max_steps: 131072,
-            max_retained_bytes: 4 * 1024 * 1024 * 1024,
+            max_retained_bytes: 64 * 1024 * 1024 * 1024,
             max_utf8_bytes: 64 * 1024 * 1024,
             requirements: Default::default(),
             markers: Default::default(),
@@ -468,19 +494,30 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         }
         root.recheck().map_err(|_| RegistryDepotError::Revoked)?;
         if raw_roots.len() > limits.max_roots {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "max_roots ({} > {})",
+                raw_roots.len(),
+                limits.max_roots
+            )));
         }
         if root_scopes.is_some_and(|scopes| scopes.len() != raw_roots.len()) {
             return Err(RegistryDepotError::InvalidConfiguration);
         }
         if context.endpoints.len() > limits.max_projects {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "endpoints > max_projects ({} > {})",
+                context.endpoints.len(),
+                limits.max_projects
+            )));
         }
         if context.preferred_pins.len() > limits.lock.max_pins
             || context.preferred_pins.len() > limits.max_candidates
             || context.preferred_pins.len() > limits.max_steps
         {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "preferred_pins ({}) exceeds limits",
+                context.preferred_pins.len()
+            )));
         }
         let mut bytes = 0usize;
         let mut preferred_projects = BTreeMap::new();
@@ -496,17 +533,30 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 file.filename(),
             ] {
                 if value.len() > limits.lock.max_field_bytes {
-                    return Err(RegistryDepotError::Limit);
+                    return Err(RegistryDepotError::Limit(format!(
+                        "preferred pin field bytes ({} > {})",
+                        value.len(),
+                        limits.lock.max_field_bytes
+                    )));
                 }
                 bytes = bytes
                     .checked_add(value.len())
                     .filter(|n| {
                         *n <= limits.max_utf8_bytes && *n <= limits.lock.max_total_utf8_bytes
                     })
-                    .ok_or(RegistryDepotError::Limit)?;
+                    .ok_or_else(|| {
+                        RegistryDepotError::Limit(format!(
+                            "max_utf8_bytes ({})",
+                            limits.max_utf8_bytes
+                        ))
+                    })?;
             }
             if pin.size() > limits.lock.max_artifact_bytes {
-                return Err(RegistryDepotError::Limit);
+                return Err(RegistryDepotError::Limit(format!(
+                    "preferred pin size ({} > {})",
+                    pin.size(),
+                    limits.lock.max_artifact_bytes
+                )));
             }
             // A valid active graph has one selected node for each normalized
             // project. Conflicting historical graphs are not merged here.
@@ -517,14 +567,23 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 return Err(RegistryDepotError::InvalidConfiguration);
             }
             if preferred_projects.len() > limits.max_projects {
-                return Err(RegistryDepotError::Limit);
+                return Err(RegistryDepotError::Limit(format!(
+                    "preferred projects > max_projects ({} > {})",
+                    preferred_projects.len(),
+                    limits.max_projects
+                )));
             }
         }
         for raw in raw_roots {
             bytes = bytes
                 .checked_add(raw.len())
                 .filter(|n| *n <= limits.max_utf8_bytes)
-                .ok_or(RegistryDepotError::Limit)?;
+                .ok_or_else(|| {
+                    RegistryDepotError::Limit(format!(
+                        "root text > max_utf8_bytes ({})",
+                        limits.max_utf8_bytes
+                    ))
+                })?;
         }
         // Charge the original context input before cloning any scope. Include
         // duplicates and inactive roots; the environment cannot hide a budget.
@@ -535,17 +594,36 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 entries = entries
                     .checked_add(1)
                     .filter(|n| *n <= limits.markers.max_set_entries)
-                    .ok_or(RegistryDepotError::Limit)?;
+                    .ok_or_else(|| {
+                        RegistryDepotError::Limit(format!(
+                            "markers.max_set_entries ({})",
+                            limits.markers.max_set_entries
+                        ))
+                    })?;
                 scope_values = scope_values
                     .checked_add(1)
                     .filter(|n| *n <= limits.solver.max_total_extra_references)
-                    .ok_or(RegistryDepotError::Limit)?;
+                    .ok_or_else(|| {
+                        RegistryDepotError::Limit(format!(
+                            "solver.max_total_extra_references ({})",
+                            limits.solver.max_total_extra_references
+                        ))
+                    })?;
                 bytes = bytes
                     .checked_add(value.len())
                     .filter(|n| *n <= limits.max_utf8_bytes)
-                    .ok_or(RegistryDepotError::Limit)?;
+                    .ok_or_else(|| {
+                        RegistryDepotError::Limit(format!(
+                            "scope text > max_utf8_bytes ({})",
+                            limits.max_utf8_bytes
+                        ))
+                    })?;
                 if value.len() > limits.markers.max_environment_field_bytes {
-                    return Err(RegistryDepotError::Limit);
+                    return Err(RegistryDepotError::Limit(format!(
+                        "markers.max_environment_field_bytes ({} > {})",
+                        value.len(),
+                        limits.markers.max_environment_field_bytes
+                    )));
                 }
                 pakro_index::python_source::NormalizedPythonName::new(value)
                     .map_err(|_| RegistryDepotError::InvalidConfiguration)?;
@@ -567,7 +645,12 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             bytes = bytes
                 .checked_add(value.len())
                 .filter(|n| *n <= limits.max_utf8_bytes)
-                .ok_or(RegistryDepotError::Limit)?;
+                .ok_or_else(|| {
+                    RegistryDepotError::Limit(format!(
+                        "environment text > max_utf8_bytes ({})",
+                        limits.max_utf8_bytes
+                    ))
+                })?;
         }
         checked_metadata_context(context.environment, limits.markers)
             .map_err(|_| RegistryDepotError::InvalidConfiguration)?;
@@ -583,16 +666,17 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         let mut active_roots = Vec::new();
         roots
             .try_reserve_exact(raw_roots.len())
-            .map_err(|_| RegistryDepotError::Limit)?;
+            .map_err(|_| RegistryDepotError::Limit("root allocation".into()))?;
         active_roots
             .try_reserve_exact(raw_roots.len())
-            .map_err(|_| RegistryDepotError::Limit)?;
+            .map_err(|_| RegistryDepotError::Limit("active root allocation".into()))?;
         for (index, raw) in raw_roots.iter().enumerate() {
             if Instant::now() >= context.deadline {
                 return Err(RegistryDepotError::Deadline);
             }
-            let declaration = parse_python_requirement(raw, limits.requirements)
-                .map_err(|_| RegistryDepotError::InvalidRoot)?;
+            let declaration = parse_python_requirement(raw, limits.requirements).map_err(|e| {
+                RegistryDepotError::InvalidRoot(format!("{raw:?} ({e})"))
+            })?;
             let active = match declaration.marker() {
                 None => true,
                 Some(expression) => root_scopes
@@ -657,7 +741,10 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             let input = compile_metadata_input(
                 facts, self.environment.view(), self.context.semantics,
                 self.context.limits.markers, self.context.limits.truth, self.context.limits.input,
-            ).map_err(RegistryDepotError::MetadataInput)?;
+            ).map_err(|source| RegistryDepotError::MetadataInput {
+                package: format!("{name}=={version}"),
+                source,
+            })?;
             let dependencies = input.dependencies.into_iter().map(|dependency| Dependency {
                 requirement: Requirement {
                     name: dependency.name,
@@ -780,48 +867,11 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 };
                 self.check_live()?;
                 let step = result.map_err(|error| match error {
-                    pakro_resolver::python_native::NativeSolveError::NoSolution => {
-                        if self.conda.is_empty() {
-                            RegistryDepotError::NoSolution
-                        } else {
-                            let mut details = Vec::new();
-                            for requirement in &self.requirements {
-                                if let RequirementConstraint::Version(spec) = &requirement.constraint {
-                                    details.push(format!("project requires {}{}", requirement.name, spec));
-                                }
-                            }
-                            for entry in self.conda.values() {
-                                let owner = &entry.owner;
-                                let record = &owner.tree().record().package_record;
-                                details.push(format!(
-                                    "Conda package {} {} build {} provides fixed {}=={}",
-                                    record.name.as_normalized(), record.version, record.build,
-                                    owner.facts().name().as_str(), owner.facts().version(),
-                                ));
-                            }
-                            for (name, project) in &self.projects {
-                                for candidate in &project.candidates {
-                                    let Some(metadata) = self.metadata(candidate.key) else { continue };
-                                    for dependency in &metadata.dependencies {
-                                        let requirement = &dependency.requirement;
-                                        if let RequirementConstraint::Version(spec) = &requirement.constraint {
-                                            let conditional = if dependency.extra_truth.is_some() {
-                                                " (conditional on requested extras)"
-                                            } else { "" };
-                                            details.push(format!(
-                                                "considered {}=={} requires {}{}{}",
-                                                name, candidate.version, requirement.name, spec, conditional,
-                                            ));
-                                        }
-                                    }
-                                }
-                            }
-                            details.push("Conda-provided versions are fixed and cannot be replaced by PyPI packages".into());
-                            RegistryDepotError::MixedNoSolution(details.join("; "))
-                        }
+                    pakro_resolver::python_native::NativeSolveError::NoSolution(solver_detail) => {
+                        RegistryDepotError::NoSolution(self.explain_no_solution(&solver_detail))
                     }
-                    pakro_resolver::python_native::NativeSolveError::Limit => {
-                        RegistryDepotError::Limit
+                    pakro_resolver::python_native::NativeSolveError::Limit(label) => {
+                        RegistryDepotError::Limit(format!("solver {label}"))
                     }
                     _ => RegistryDepotError::IdentityMismatch,
                 })?;
@@ -898,7 +948,10 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             self.context.limits.truth,
             self.context.limits.input,
         )
-        .map_err(RegistryDepotError::MetadataInput)?;
+        .map_err(|source| RegistryDepotError::MetadataInput {
+            package: format!("{}=={}", owner.facts().name().as_str(), owner.facts().version()),
+            source,
+        })?;
         let dependencies: Vec<Dependency> = input
             .dependencies
             .into_iter()
@@ -966,13 +1019,151 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         }
         Ok(())
     }
+    fn explain_no_solution(&self, solver_detail: &str) -> String {
+        use pakro_index::python_requires_matches_for_context;
+        use pakro_index::simple::PythonDistributionKind;
+        use pakro_resolver::pyver::{RawVersionConstraint, RawVersionConstraintLimits};
+        let mut details = Vec::new();
+        let mut push_unique = |msg: String| {
+            if details.len() < 16 && !details.iter().any(|existing| existing == &msg) {
+                details.push(msg);
+            }
+        };
+        if !solver_detail.is_empty() {
+            push_unique(solver_detail.to_owned());
+        }
+        if !self.conda.is_empty() {
+            for entry in self.conda.values() {
+                let owner = &entry.owner;
+                let record = &owner.tree().record().package_record;
+                push_unique(format!(
+                    "Conda package {} {} build {} provides fixed {}=={}",
+                    record.name.as_normalized(),
+                    record.version,
+                    record.build,
+                    owner.facts().name().as_str(),
+                    owner.facts().version(),
+                ));
+            }
+            push_unique(
+                "Conda-provided versions are fixed and cannot be replaced by PyPI packages".into(),
+            );
+        }
+        let python = checked_metadata_context(self.environment.view(), self.context.limits.markers)
+            .ok();
+        let current_py = self.environment.python_full_version.as_str();
+        for req in &self.requirements {
+            let RequirementConstraint::Version(spec) = &req.constraint else {
+                continue;
+            };
+            let Some(entry) = self.projects.get(&req.name) else {
+                continue;
+            };
+            let Some(owner) = &entry.owner else {
+                push_unique(format!(
+                    "{} was not found on the configured index",
+                    req.name
+                ));
+                continue;
+            };
+            let Ok(parsed_spec) = RawVersionConstraint::parse(
+                spec,
+                RawVersionConstraintLimits {
+                    max_specifier_bytes: spec.len().max(1),
+                    max_clauses: 64,
+                    max_literal_bytes: spec.len().max(1),
+                    max_candidate_bytes: 256,
+                },
+            ) else {
+                continue;
+            };
+            let has_compatible = entry
+                .candidates
+                .iter()
+                .any(|c| parsed_spec.matches(&c.version).unwrap_or(false));
+            if has_compatible {
+                continue;
+            }
+            // Explain specifically why files matching this requirement were filtered out.
+            let mut matched_files = 0usize;
+            let mut py_mismatches = Vec::new();
+            let mut yanked_only = true;
+            let mut has_sdist = false;
+            let mut has_compatible_wheel = false;
+            for file in owner.data.project.files() {
+                let Some(ver) = file.version() else { continue };
+                if !parsed_spec.matches(ver).unwrap_or(false) {
+                    continue;
+                }
+                matched_files += 1;
+                if !file.yanked().is_yanked() {
+                    yanked_only = false;
+                }
+                if let Some(rp) = file.requires_python()
+                    && let Some(py_ctx) = &python
+                    && !matches!(python_requires_matches_for_context(rp, py_ctx), Ok(true))
+                    && !py_mismatches.iter().any(|existing| existing == rp)
+                {
+                    py_mismatches.push(rp.to_owned());
+                }
+                match file.kind() {
+                    PythonDistributionKind::Sdist => has_sdist = true,
+                    PythonDistributionKind::Wheel(wheel) => {
+                        if self
+                            .context
+                            .supported
+                            .best_rank(&wheel.tags)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        {
+                            has_compatible_wheel = true;
+                        }
+                    }
+                    PythonDistributionKind::HistoricalFormat | PythonDistributionKind::Other => {}
+                }
+            }
+            let latest_hint = entry
+                .candidates
+                .first()
+                .map(|c| format!("; latest compatible for Python {current_py}: {}", c.version))
+                .unwrap_or_default();
+            if matched_files == 0 {
+                push_unique(format!(
+                    "{}{spec} was not found on the index{latest_hint}",
+                    req.name
+                ));
+            } else if !py_mismatches.is_empty() {
+                push_unique(format!(
+                    "{}{spec} requires Python {} (current Python is {current_py}{latest_hint})",
+                    req.name,
+                    py_mismatches.join(" / ")
+                ));
+            } else if yanked_only {
+                push_unique(format!("{}{spec} is yanked{latest_hint}", req.name));
+            } else if !has_compatible_wheel && !has_sdist {
+                push_unique(format!(
+                    "{}{spec} has no compatible wheel or source archive for this platform and Python {current_py}{latest_hint}",
+                    req.name
+                ));
+            } else {
+                push_unique(format!(
+                    "{}{spec} has no eligible candidate for Python {current_py}{latest_hint}",
+                    req.name
+                ));
+            }
+        }
+        details.join("; ")
+    }
     fn tick(&mut self) -> RegistryDepotResult<()> {
         self.check_live()?;
         self.steps = self
             .steps
             .checked_add(1)
             .filter(|n| *n <= self.context.limits.max_steps)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!("max_steps ({})", self.context.limits.max_steps))
+            })?;
         Ok(())
     }
     async fn observe_project(&mut self, name: &str) -> RegistryDepotResult<()> {
@@ -980,7 +1171,10 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             return Err(RegistryDepotError::IdentityMismatch);
         }
         if self.projects.len() >= self.context.limits.max_projects {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "max_projects ({})",
+                self.context.limits.max_projects
+            )));
         }
         let name =
             NormalizedPythonName::new(name).map_err(|_| RegistryDepotError::IdentityMismatch)?;
@@ -998,8 +1192,14 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 self.context.deadline,
             )
             .await
-            .map_err(|error| {
-                stage_error(self.context.deadline, RegistryDepotError::Project(error))
+            .map_err(|source| {
+                stage_error(
+                    self.context.deadline,
+                    RegistryDepotError::Project {
+                        package: name.as_str().to_owned(),
+                        source,
+                    },
+                )
             })?;
             self.check_live()?;
             let RegistryProjectLookup::Present(owner) = lookup else {
@@ -1028,9 +1228,15 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             }
             .map_err(|error| match error {
                 crate::packages::python_resolution::candidate_policy::CandidatePolicyError::Limit => {
-                    RegistryDepotError::Limit
+                    RegistryDepotError::Limit(format!(
+                        "candidate policy budget on {}",
+                        name.as_str()
+                    ))
                 }
-                _ => RegistryDepotError::CandidatePolicy,
+                other => RegistryDepotError::CandidatePolicy(format!(
+                    "{}: {other}",
+                    name.as_str()
+                )),
             })?;
             self.apply_preferences(name.as_str(), &owner, &mut ordered, universe.as_mut())?;
             if self
@@ -1039,12 +1245,18 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                 .checked_add(ordered.candidates().len())
                 .is_none_or(|n| n > self.context.limits.max_candidates)
             {
-                return Err(RegistryDepotError::Limit);
+                return Err(RegistryDepotError::Limit(format!(
+                    "max_candidates ({} + {} > {}) while observing {}",
+                    self.files.len(),
+                    ordered.candidates().len(),
+                    self.context.limits.max_candidates,
+                    name.as_str()
+                )));
             }
             let mut candidates = Vec::new();
             candidates
                 .try_reserve_exact(ordered.candidates().len())
-                .map_err(|_| RegistryDepotError::Limit)?;
+                .map_err(|_| RegistryDepotError::Limit("candidate allocation".into()))?;
             for candidate in ordered.candidates() {
                 let version = candidate
                     .file()
@@ -1117,11 +1329,16 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             .steps
             .checked_add(count)
             .filter(|steps| *steps <= self.context.limits.max_steps)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_steps ({} + {count} > {}) while applying preferences for {name}",
+                    self.steps, self.context.limits.max_steps
+                ))
+            })?;
         let mut priorities = Vec::new();
         priorities
             .try_reserve_exact(count)
-            .map_err(|_| RegistryDepotError::Limit)?;
+            .map_err(|_| RegistryDepotError::Limit("preference allocation".into()))?;
         for candidate in ordered.candidates() {
             if Instant::now() >= self.context.deadline {
                 return Err(RegistryDepotError::Deadline);
@@ -1152,9 +1369,9 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         )
         .map_err(|error| match error {
             crate::packages::python_resolution::candidate_policy::CandidatePolicyError::Limit => {
-                RegistryDepotError::Limit
+                RegistryDepotError::Limit(format!("preference policy budget on {name}"))
             }
-            _ => RegistryDepotError::CandidatePolicy,
+            other => RegistryDepotError::CandidatePolicy(format!("{name}: {other}")),
         })?;
         self.check_live()
     }
@@ -1167,7 +1384,11 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         if self.metadata.len() >= self.context.limits.max_metadata
             || self.metadata.contains_key(&key)
         {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "max_metadata ({} / {})",
+                self.metadata.len(),
+                self.context.limits.max_metadata
+            )));
         }
         let limits = self.context.limits;
         let temporary = limits
@@ -1175,13 +1396,16 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             .transfer
             .max_wire_bytes
             .checked_mul(2)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| RegistryDepotError::Limit("wire byte headroom overflow".into()))?;
         if self
             .retained_bytes
             .checked_add(temporary)
             .is_none_or(|n| n > limits.max_retained_bytes)
         {
-            return Err(RegistryDepotError::Limit);
+            return Err(RegistryDepotError::Limit(format!(
+                "max_retained_bytes ({} + {} > {})",
+                self.retained_bytes, temporary, limits.max_retained_bytes
+            )));
         }
         let file = self
             .files
@@ -1199,6 +1423,7 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             project,
             file_index: file.file_index,
         };
+        let filename = selected.filename().to_owned();
         let reference = selected_file_ref(&selected, limits.lock)
             .map_err(|_| RegistryDepotError::IdentityMismatch)?;
         let endpoint = &self.context.endpoints[entry.endpoint];
@@ -1220,10 +1445,13 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                     self.context.deadline,
                 )
                 .await
-                .map_err(|error| {
+                .map_err(|source| {
                     stage_error(
                         self.context.deadline,
-                        RegistryDepotError::FreshAcquisition(error),
+                        RegistryDepotError::FreshAcquisition {
+                            file: filename.clone(),
+                            source,
+                        },
                     )
                 })?;
                 match route_fresh_metadata(
@@ -1232,16 +1460,21 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                     limits.wheel,
                     limits.metadata,
                 )
-                .map_err(RegistryDepotError::FreshWheel)?
+                .map_err(|source| RegistryDepotError::FreshWheel {
+                    file: filename.clone(),
+                    source,
+                })?
                 {
                     FreshMetadataState::NeedsBuild(source) => {
                         MetadataObservation::Build(BuildOwner::Fresh(source))
                     }
                     FreshMetadataState::Wheel(wheel) => {
                         let raw = u64::try_from(wheel.manifest().core_metadata().raw().len())
-                            .map_err(|_| RegistryDepotError::Limit)?;
+                            .map_err(|_| RegistryDepotError::Limit("metadata size overflow".into()))?;
                         let wire = raw.min(limits.source.transfer.max_wire_bytes);
-                        let spool = wire.checked_mul(2).ok_or(RegistryDepotError::Limit)?;
+                        let spool = wire
+                            .checked_mul(2)
+                            .ok_or_else(|| RegistryDepotError::Limit("sidecar spool overflow".into()))?;
                         let additional =
                             match wheel.file_facts().core_metadata() {
                                 pakro_index::simple::CoreMetadataAvailability::Available {
@@ -1255,7 +1488,13 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                             .and_then(|n| n.checked_add(additional))
                             .is_none_or(|n| n > limits.max_retained_bytes)
                         {
-                            return Err(RegistryDepotError::Limit);
+                            return Err(RegistryDepotError::Limit(format!(
+                                "max_retained_bytes ({} + {} + {} > {})",
+                                self.retained_bytes,
+                                wheel.pin().size(),
+                                additional,
+                                limits.max_retained_bytes
+                            )));
                         }
                         let transfer = SourceFileLimits {
                             max_wire_bytes: wire,
@@ -1275,8 +1514,14 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                             self.context.scratch_root,
                         )
                         .await
-                        .map_err(|error| {
-                            stage_error(self.context.deadline, RegistryDepotError::Sidecar(error))
+                        .map_err(|source| {
+                            stage_error(
+                                self.context.deadline,
+                                RegistryDepotError::Sidecar {
+                                    file: filename.clone(),
+                                    source,
+                                },
+                            )
                         })?;
                         MetadataObservation::Wheel(RegistryMetadataOwner::Fresh(wheel))
                     }
@@ -1300,10 +1545,13 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                     },
                 )
                 .await
-                .map_err(|error| {
+                .map_err(|source| {
                     stage_error(
                         self.context.deadline,
-                        RegistryDepotError::LockedAcquisition(error),
+                        RegistryDepotError::LockedAcquisition {
+                            file: filename.clone(),
+                            source,
+                        },
                     )
                 })?;
                 match route_locked_metadata(
@@ -1312,7 +1560,10 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
                     limits.wheel,
                     limits.metadata,
                 )
-                .map_err(RegistryDepotError::LockedWheel)?
+                .map_err(|source| RegistryDepotError::LockedWheel {
+                    file: filename.clone(),
+                    source,
+                })?
                 {
                     LockedMetadataState::NeedsBuild(source) => {
                         MetadataObservation::Build(BuildOwner::Locked(source))
@@ -1335,7 +1586,12 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             .retained_bytes
             .checked_add(size)
             .filter(|n| *n <= limits.max_retained_bytes)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_retained_bytes ({} + {size} > {})",
+                    self.retained_bytes, limits.max_retained_bytes
+                ))
+            })?;
         if let MetadataObservation::Wheel(owner) = &observation {
             self.charge_metadata(owner)?;
         }
@@ -1393,7 +1649,7 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
         } else if let RegistryMetadataOwner::Published(owner) = owner {
             self.charge(
                 serde_json::to_vec(owner.record())
-                    .map_err(|_| RegistryDepotError::Build)?
+                    .map_err(|e| RegistryDepotError::Build(format!("serialize record: {e}")))?
                     .len(),
             )?;
             for entry in owner.package().manifest().storage.inventory.entries() {
@@ -1408,7 +1664,12 @@ impl<'root, 'config> ResolveRegistryDepot<'root, 'config> {
             .retained_utf8
             .checked_add(bytes)
             .filter(|n| *n <= self.context.limits.max_utf8_bytes)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_utf8_bytes ({} + {bytes} > {})",
+                    self.retained_utf8, self.context.limits.max_utf8_bytes
+                ))
+            })?;
         Ok(())
     }
     fn charge_project(&mut self, owner: &BoundRegistryProject) -> RegistryDepotResult<()> {
@@ -1910,10 +2171,17 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             .retained_bytes
             .checked_add(pin.size())
             .filter(|n| *n <= self.depot.context.limits.max_retained_bytes)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_retained_bytes ({} + {} > {})",
+                    self.depot.retained_bytes,
+                    pin.size(),
+                    self.depot.context.limits.max_retained_bytes
+                ))
+            })?;
         self.source
             .seek(SeekFrom::Start(0))
-            .map_err(|_| RegistryDepotError::Build)?;
+            .map_err(|e| RegistryDepotError::Build(format!("rewind source archive: {e}")))?;
         let copy = crate::artifact_snapshot::spool_verified_reader(
             super::caller_deadline::Reader::new(
                 &mut self.source,
@@ -1924,7 +2192,12 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             self.depot.context.limits.source.transfer.max_wire_bytes,
             scratch,
         )
-        .map_err(|_| stage_error(self.depot.context.deadline, RegistryDepotError::Build))?;
+        .map_err(|e| {
+            stage_error(
+                self.depot.context.deadline,
+                RegistryDepotError::Build(format!("copy source archive: {e}")),
+            )
+        })?;
         self.depot.check_live()?;
         self.source.recheck_for(self.depot.root)?;
         if copy.size() != pin.size() {

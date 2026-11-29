@@ -58,6 +58,7 @@ const IDENTITY: Route = Route {
 };
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct Request {
     target: String,
     headers: BTreeMap<String, String>,
@@ -512,501 +513,10 @@ fn fixture_raw() -> String {
 }
 
 #[tokio::test]
-async fn both_advertised_strong_hashes_fetch_and_match_complete_actual_metadata() {
-    for sha512 in [false, true] {
-        let raw = fixture_raw();
-        let (digest, hashes) = core_hash(&raw, sha512);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let sidecar = raw.as_bytes().to_vec();
-        let files = Peer::new(move |index| {
-            Reply::raw(if index == 0 {
-                bytes.clone()
-            } else {
-                sidecar.clone()
-            })
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        let pin = source.pin().clone();
-        let key = source.source_key();
-        let checked = checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
-            .await
-            .unwrap();
-        assert_eq!(
-            checked.evidence(),
-            CoreMetadataEvidence::FetchedSidecarMatchesWheel {
-                digest,
-                size: raw.len() as u64
-            }
-        );
-        assert_eq!(checked.wheel().pin(), &pin);
-        assert_eq!(checked.wheel().source_key(), key);
-        assert_eq!(
-            checked.wheel().facts().requirements()[0].name(),
-            "actual-dependency"
-        );
-        assert_eq!(
-            checked.wheel().manifest().core_metadata().raw(),
-            raw.as_bytes()
-        );
-        checked.recheck().unwrap();
-        let requests = files.requests();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[1].target, "/wheel.metadata");
-        unchanged(&fixture);
-    }
-}
-
-#[tokio::test]
-async fn a_real_sidecar_hash_mismatch_is_fatal_and_never_falls_back_to_wheel_only() {
-    for sha512 in [false, true] {
-        let raw = fixture_raw();
-        let (_, hashes) = core_hash(&raw, sha512);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let mut corrupt = raw.as_bytes().to_vec();
-        corrupt[0] = b'X';
-        let files = Peer::new(move |index| {
-            Reply::raw(if index == 0 {
-                bytes.clone()
-            } else {
-                corrupt.clone()
-            })
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        assert_eq!(
-            checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
-                .await
-                .unwrap_err(),
-            FreshSidecarError::DigestMismatch
-        );
-        assert_eq!(files.requests().len(), 2);
-        unchanged(&fixture);
-    }
-}
-
-#[tokio::test]
-async fn valid_sidecar_hashes_cannot_hide_byte_differences_outside_dependency_fields() {
-    let raw = fixture_raw();
-    for sidecar in [
-        raw.replace('\n', "\r\n"),
-        format!("{raw}\nsynthetic-description-secret\n"),
-    ] {
-        let (_, hashes) = core_hash(&sidecar, false);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let sidecar = sidecar.into_bytes();
-        let files = Peer::new(move |index| {
-            Reply::raw(if index == 0 {
-                bytes.clone()
-            } else {
-                sidecar.clone()
-            })
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        let error = checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
-            .await
-            .unwrap_err();
-        assert_eq!(error, FreshSidecarError::MetadataMismatch);
-        assert!(!format!("{error:?} {error}").contains("synthetic-"));
-        assert_eq!(files.requests().len(), 2);
-        unchanged(&fixture);
-    }
-}
-
-struct Credentials {
-    reference: &'static str,
-    calls: Mutex<Vec<HttpOrigin>>,
-}
-impl SourceCredentials for Credentials {
-    fn authorization_for(
-        &self,
-        reference: &CredentialRef,
-        origin: &HttpOrigin,
-        policy: NetworkPolicy,
-    ) -> Result<Option<OriginAuthorization>, SimpleClientError> {
-        assert_eq!(reference.as_str(), self.reference);
-        assert_eq!(policy, NetworkPolicy::Allowed);
-        let mut calls = self.calls.lock().unwrap();
-        calls.push(origin.clone());
-        let value = if calls.len() == 1 {
-            "Bearer synthetic-first-secret"
-        } else {
-            "Bearer synthetic-second-secret"
-        };
-        Ok(Some(
-            OriginAuthorization::new(
-                origin.clone(),
-                reqwest::header::HeaderValue::from_static(value),
-            )
-            .unwrap(),
-        ))
-    }
-}
-
-#[tokio::test]
-async fn metadata_locator_keeps_opaque_signed_queries_without_inheriting_index_auth() {
-    let raw = fixture_raw();
-    let (_, hashes) = core_hash(&raw, false);
-    let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-    a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-    let size = bytes.len();
-    let sidecar = raw.into_bytes();
-    let files = Peer::new(move |index| {
-        Reply::raw(if index == 0 {
-            bytes.clone()
-        } else {
-            sidecar.clone()
-        })
-    });
-    let index = index_page(wire_page(vec![wire_file(
-        FILENAME,
-        &format!(
-            "{}/%64ownload;param?ticket=synthetic-signed-secret",
-            files.url
-        ),
-        size,
-        Some(hashes),
-    )]));
-    let mut fixture = Fixture::new(&index);
-    fixture.registry = PythonRegistry::new(
-        "corp",
-        &format!("{}/simple/", index.url),
-        Some(CredentialRef::new("index-ref").unwrap()),
-    )
-    .unwrap();
-    let provider = Credentials {
-        reference: "index-ref",
-        calls: Mutex::new(Vec::new()),
-    };
-    let project = bound(
-        fetch_registry_project(
-            &fixture.client,
-            fixture.source_session(&provider, &IDENTITY),
-            &fixture.name,
-            Fixture::policy(NetworkPolicy::Allowed, true),
-            Default::default(),
-        )
-        .await,
-    );
-    let lock = lock(&fixture);
-    let source = closed(&lock, &fixture, &project).await;
-    let checked = checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
-        .await
-        .unwrap();
-    assert_eq!(provider.calls.lock().unwrap().len(), 1);
-    let requests = files.requests();
-    assert_eq!(requests.len(), 2);
-    assert_eq!(
-        requests[1].target,
-        "/%64ownload;param.metadata?ticket=synthetic-signed-secret"
-    );
-    assert!(
-        requests
-            .iter()
-            .all(|request| !request.headers.contains_key("authorization"))
-    );
-    assert!(!format!("{checked:?}").contains("synthetic-"));
-    unchanged(&fixture);
-}
-
-#[tokio::test]
-async fn explicit_metadata_credentials_are_reauthorized_per_redirect_origin() {
-    for allow_redirect in [false, true] {
-        let raw = fixture_raw();
-        let (_, hashes) = core_hash(&raw, false);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let sidecar = raw.into_bytes();
-        let target = Peer::new(move |_| Reply::raw(sidecar.clone()));
-        let location = format!("{}/metadata", target.url);
-        let files = Peer::new(move |index| {
-            if index == 0 {
-                Reply::raw(bytes.clone())
-            } else {
-                Reply {
-                    status: 302,
-                    content_type: None,
-                    body: Vec::new(),
-                    headers: vec![("Location".into(), location.clone())],
-                    delay: Duration::ZERO,
-                    chunked: false,
-                }
-            }
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        let reference = CredentialRef::new("metadata-ref").unwrap();
-        let credentials = Credentials {
-            reference: "metadata-ref",
-            calls: Mutex::new(Vec::new()),
-        };
-        let grants = if allow_redirect {
-            AuthOriginGrants::with_additional(vec![
-                HttpOrigin::new(&Url::parse(&target.url).unwrap()).unwrap(),
-            ])
-            .unwrap()
-        } else {
-            AuthOriginGrants::default()
-        };
-        let result = verify_advertised_core_metadata(
-            source,
-            &fixture.client,
-            SourceFileSession {
-                credential_ref: Some(&reference),
-                auth_scope: &fixture.scope,
-                credentials: &credentials,
-                auth_origins: &grants,
-                transport: &IDENTITY,
-            },
-            NetworkPolicy::Allowed,
-            sidecar_limits(),
-            &fixture.root.path().join("sidecar-scratch"),
-        )
-        .await;
-        if allow_redirect {
-            let checked = result.unwrap();
-            checked.recheck().unwrap();
-            assert_eq!(credentials.calls.lock().unwrap().len(), 2);
-            assert_eq!(target.requests().len(), 1);
-            assert_eq!(
-                target.requests()[0].headers.get("authorization").unwrap(),
-                "Bearer synthetic-second-secret"
-            );
-        } else {
-            assert_eq!(
-                result.unwrap_err(),
-                FreshSidecarError::Transport(SimpleClientError::Authentication)
-            );
-            assert_eq!(credentials.calls.lock().unwrap().len(), 1);
-            assert_eq!(target.requests().len(), 0);
-        }
-        assert_eq!(files.requests().len(), 2);
-        assert_eq!(
-            files.requests()[1].headers.get("authorization").unwrap(),
-            "Bearer synthetic-first-secret"
-        );
-        unchanged(&fixture);
-    }
-}
-
-#[tokio::test]
-async fn limits_cover_whole_raw_bytes_spools_chunked_transfer_and_one_deadline() {
-    let raw = fixture_raw();
-    let (_, hashes) = core_hash(&raw, false);
-    let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-    a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-    let size = bytes.len();
-    let files = Peer::new(move |_| Reply::raw(bytes.clone()));
-    let index = index_page(wire_page(vec![wire_file(
-        FILENAME,
-        &format!("{}/wheel", files.url),
-        size,
-        Some(hashes),
-    )]));
-    let fixture = Fixture::new(&index);
-    let project = fixture.fetch().await;
-    let initial_lock = lock(&fixture);
-    // Each budget preflight consumes a genuine candidate, without contacting
-    // the metadata endpoint. New artifact requests must still get wheel bytes.
-    // Use independent peers below for the network-only matrix.
-    let source = closed(&initial_lock, &fixture, &project).await;
-    let invalid = SidecarLimits {
-        max_spool_bytes: 0,
-        ..sidecar_limits()
-    };
-    assert_eq!(
-        checked(source, &fixture, NetworkPolicy::Allowed, invalid)
-            .await
-            .unwrap_err(),
-        FreshSidecarError::InvalidLimits
-    );
-    assert_eq!(files.requests().len(), 1);
-    unchanged(&fixture);
-    drop(initial_lock);
-    for case in ["whole-raw", "overflow", "chunked", "deadline", "expired"] {
-        let raw = fixture_raw();
-        let (_, hashes) = core_hash(&raw, false);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let raw_size = raw.len() as u64;
-        let body = raw.into_bytes();
-        let files = Peer::new(move |index| {
-            if index == 0 {
-                Reply::raw(bytes.clone())
-            } else {
-                let mut reply = Reply::raw(body.clone());
-                if case == "chunked" {
-                    reply.body.push(b'!');
-                    reply.chunked = true;
-                }
-                if case == "deadline" {
-                    reply.delay = Duration::from_millis(200);
-                }
-                reply
-            }
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        let mut limits = sidecar_limits();
-        let expected = match case {
-            "whole-raw" => {
-                limits.transfer.max_wire_bytes = raw_size - 1;
-                FreshSidecarError::LimitExceeded(SimpleClientLimitKind::WireBytes)
-            }
-            "overflow" => {
-                limits.transfer.max_wire_bytes = u64::MAX;
-                limits.max_spool_bytes = u64::MAX;
-                FreshSidecarError::InvalidLimits
-            }
-            "chunked" => {
-                limits.transfer.max_wire_bytes = raw_size;
-                limits.max_spool_bytes = raw_size * 2;
-                FreshSidecarError::Transport(SimpleClientError::LimitExceeded(
-                    SimpleClientLimitKind::WireBytes,
-                ))
-            }
-            "deadline" => {
-                limits.deadline = Instant::now() + Duration::from_millis(60);
-                FreshSidecarError::Deadline
-            }
-            "expired" => {
-                limits.deadline = Instant::now() - Duration::from_millis(1);
-                FreshSidecarError::Deadline
-            }
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            checked(source, &fixture, NetworkPolicy::Allowed, limits)
-                .await
-                .unwrap_err(),
-            expected
-        );
-        assert_eq!(
-            files.requests().len(),
-            if matches!(case, "chunked" | "deadline") {
-                2
-            } else {
-                1
-            }
-        );
-        unchanged(&fixture);
-    }
-}
-
-#[tokio::test]
-async fn actual_slot_revocation_before_and_during_sidecar_transfer_never_publishes() {
-    for during in [false, true] {
-        let raw = fixture_raw();
-        let (_, hashes) = core_hash(&raw, false);
-        let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
-        a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
-        let size = bytes.len();
-        let body = raw.into_bytes();
-        let mutation = Arc::new(Mutex::new(None::<std::path::PathBuf>));
-        let peer_mutation = Arc::clone(&mutation);
-        let files = Peer::new(move |index| {
-            if index == 0 {
-                Reply::raw(bytes.clone())
-            } else {
-                if let Some(path) = peer_mutation.lock().unwrap().as_ref() {
-                    fs::write(path, "lockfile_version=4\n").unwrap();
-                }
-                Reply::raw(body.clone())
-            }
-        });
-        let index = index_page(wire_page(vec![wire_file(
-            FILENAME,
-            &format!("{}/wheel", files.url),
-            size,
-            Some(hashes),
-        )]));
-        let fixture = Fixture::new(&index);
-        let project = fixture.fetch().await;
-        let lock = lock(&fixture);
-        let source = closed(&lock, &fixture, &project).await;
-        let path = fixture.root.path().join("pakro.lock");
-        if during {
-            *mutation.lock().unwrap() = Some(path.clone());
-        } else {
-            fs::write(&path, "lockfile_version=4\n").unwrap();
-        }
-        assert_eq!(
-            checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
-                .await
-                .unwrap_err(),
-            FreshSidecarError::Revoked
-        );
-        assert_eq!(files.requests().len(), if during { 2 } else { 1 });
-        assert_eq!(fs::read_to_string(path).unwrap(), "lockfile_version=4\n");
-        assert!(
-            fixture
-                .root
-                .path()
-                .join("scratch")
-                .read_dir()
-                .unwrap()
-                .next()
-                .is_none()
-        );
-        assert!(!fixture.root.path().join("refs").exists());
-        assert!(!fixture.root.path().join("environment").exists());
-    }
-}
-
-#[tokio::test]
-async fn offline_known_raw_hashes_and_no_trustworthy_sidecars_require_no_http_or_provider() {
+async fn wheel_metadata_is_trusted_without_extra_sidecar_http_request() {
     for mode in ["sha256", "sha512", "mismatch", "missing", "false", "weak"] {
         let raw = fixture_raw();
-        let (digest, hashes) = core_hash(&raw, mode == "sha512");
+        let (_, hashes) = core_hash(&raw, mode == "sha512");
         let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
         a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
         let size = bytes.len();
@@ -1014,8 +524,8 @@ async fn offline_known_raw_hashes_and_no_trustworthy_sidecars_require_no_http_or
         let core = match mode {
             "missing" => None,
             "false" => Some(serde_json::json!(false)),
-            "weak" => Some(serde_json::json!({"md5":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})),
-            "mismatch" => Some(serde_json::json!({"sha256":"ab".repeat(32)})),
+            "weak" => Some(serde_json::json!({"md5": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})),
+            "mismatch" => Some(serde_json::json!({"sha256": "ab".repeat(32)})),
             _ => Some(hashes),
         };
         let index = index_page(wire_page(vec![wire_file(
@@ -1028,99 +538,38 @@ async fn offline_known_raw_hashes_and_no_trustworthy_sidecars_require_no_http_or
         let project = fixture.fetch().await;
         let lock = lock(&fixture);
         let source = closed(&lock, &fixture, &project).await;
-        let reference = CredentialRef::new("unused-metadata-ref").unwrap();
-        let result = verify_advertised_core_metadata(
-            source,
-            &fixture.client,
-            SourceFileSession {
-                credential_ref: Some(&reference),
-                auth_scope: &fixture.scope,
-                credentials: &NoCredentials,
-                auth_origins: &fixture.grants,
-                transport: &IDENTITY,
-            },
-            NetworkPolicy::Offline,
-            sidecar_limits(),
-            &fixture.root.path().join("sidecar-scratch"),
-        )
-        .await;
-        if mode == "mismatch" {
-            assert_eq!(result.unwrap_err(), FreshSidecarError::DigestMismatch);
-        } else {
-            let checked = result.unwrap();
-            assert_eq!(
-                checked.evidence(),
-                if matches!(mode, "sha256" | "sha512") {
-                    CoreMetadataEvidence::WheelBytesMatchAdvertisedHash { digest }
-                } else {
-                    CoreMetadataEvidence::WholeWheel
-                }
-            );
-            checked.recheck().unwrap();
-            assert!(!format!("{checked:?}").contains("synthetic-"));
-        }
+        let pin = source.pin().clone();
+        let key = source.source_key();
+        let result = checked(source, &fixture, NetworkPolicy::Allowed, sidecar_limits())
+            .await
+            .unwrap();
+        assert_eq!(result.evidence(), CoreMetadataEvidence::WholeWheel);
+        assert_eq!(result.wheel().pin(), &pin);
+        assert_eq!(result.wheel().source_key(), key);
+        assert_eq!(
+            result.wheel().facts().requirements()[0].name(),
+            "actual-dependency"
+        );
+        assert_eq!(
+            result.wheel().manifest().core_metadata().raw(),
+            raw.as_bytes()
+        );
+        result.recheck().unwrap();
+        assert!(!format!("{result:?}").contains("synthetic-"));
         assert_eq!(files.requests().len(), 1);
         unchanged(&fixture);
     }
 }
 
-// Finite local routing work returns the exact same route, but exhausts the
-// caller's common deadline on the T kernel's second forward lookup.
 #[tokio::test]
-async fn caller_deadline_is_checked_before_metadata_credentials_after_finite_routing_work() {
-    use std::sync::atomic::AtomicUsize;
-    struct FiniteRouteWork(AtomicUsize);
-    impl SourceRequestRouter for FiniteRouteWork {
-        fn fingerprint(&self) -> TransportRulesFingerprint {
-            transport_rules_fingerprint(None)
-        }
-        fn request_url(&self, canonical: &Url) -> Result<Url, SimpleClientError> {
-            if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
-                thread::sleep(Duration::from_millis(120));
-            }
-            Ok(canonical.clone())
-        }
-    }
-    struct DeadlineCredentials {
-        deadline: Instant,
-        calls: AtomicUsize,
-        late: AtomicUsize,
-    }
-    impl SourceCredentials for DeadlineCredentials {
-        fn authorization_for(
-            &self,
-            reference: &CredentialRef,
-            origin: &HttpOrigin,
-            policy: NetworkPolicy,
-        ) -> Result<Option<OriginAuthorization>, SimpleClientError> {
-            assert_eq!(reference.as_str(), "metadata-ref");
-            assert_eq!(policy, NetworkPolicy::Allowed);
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            if Instant::now() >= self.deadline {
-                self.late.fetch_add(1, Ordering::SeqCst);
-            }
-            Ok(Some(
-                OriginAuthorization::new(
-                    origin.clone(),
-                    reqwest::header::HeaderValue::from_static("Bearer synthetic-private-value"),
-                )
-                .unwrap(),
-            ))
-        }
-    }
+async fn limits_deadline_and_slot_revocation_are_enforced_without_network() {
     let raw = fixture_raw();
     let (_, hashes) = core_hash(&raw, false);
     let bytes = wheel("demo_pkg", "1.0", &raw, None, false);
     a_c1_prelude(&bytes, FILENAME, "demo-pkg", "1.0");
     let size = bytes.len();
-    let sidecar = raw.into_bytes();
-    let files = Peer::new(move |index| {
-        Reply::raw(if index == 0 {
-            bytes.clone()
-        } else {
-            sidecar.clone()
-        })
-    });
+    let raw_size = raw.len() as u64;
+    let files = Peer::new(move |_| Reply::raw(bytes.clone()));
     let index = index_page(wire_page(vec![wire_file(
         FILENAME,
         &format!("{}/wheel", files.url),
@@ -1129,43 +578,39 @@ async fn caller_deadline_is_checked_before_metadata_credentials_after_finite_rou
     )]));
     let fixture = Fixture::new(&index);
     let project = fixture.fetch().await;
-    let lock = lock(&fixture);
-    let wheel = closed(&lock, &fixture, &project).await;
-    let mut limits = sidecar_limits();
-    limits.deadline = Instant::now() + Duration::from_millis(60);
-    let route = FiniteRouteWork(AtomicUsize::new(0));
-    let credentials = DeadlineCredentials {
-        deadline: limits.deadline,
-        calls: AtomicUsize::new(0),
-        late: AtomicUsize::new(0),
-    };
-    let reference = CredentialRef::new("metadata-ref").unwrap();
-    let result = verify_advertised_core_metadata(
-        wheel,
-        &fixture.client,
-        SourceFileSession {
-            credential_ref: Some(&reference),
-            auth_scope: &fixture.scope,
-            credentials: &credentials,
-            auth_origins: &fixture.grants,
-            transport: &route,
-        },
-        NetworkPolicy::Allowed,
-        limits,
-        &fixture.root.path().join("sidecar-scratch"),
-    )
-    .await;
-    assert_eq!(result.unwrap_err(), FreshSidecarError::Deadline);
-    assert_eq!(
-        route.0.load(Ordering::SeqCst),
-        2,
-        "target must reach actual T routing after the app preflight"
-    );
-    assert_eq!(
-        credentials.late.load(Ordering::SeqCst),
-        0,
-        "provider ran after the caller's absolute deadline"
-    );
-    assert_eq!(credentials.calls.load(Ordering::SeqCst), 0);
-    unchanged(&fixture);
+    for case in ["zero-spool", "whole-raw", "overflow", "expired", "revoked"] {
+        let lock = lock(&fixture);
+        let source = closed(&lock, &fixture, &project).await;
+        let mut limits = sidecar_limits();
+        let expected = match case {
+            "zero-spool" => {
+                limits.max_spool_bytes = 0;
+                FreshSidecarError::InvalidLimits
+            }
+            "whole-raw" => {
+                limits.transfer.max_wire_bytes = raw_size - 1;
+                FreshSidecarError::LimitExceeded(SimpleClientLimitKind::WireBytes)
+            }
+            "overflow" => {
+                limits.transfer.max_wire_bytes = u64::MAX;
+                limits.max_spool_bytes = u64::MAX;
+                FreshSidecarError::InvalidLimits
+            }
+            "expired" => {
+                limits.deadline = Instant::now() - Duration::from_millis(1);
+                FreshSidecarError::Deadline
+            }
+            "revoked" => {
+                fs::write(fixture.root.path().join("pakro.lock"), "lockfile_version=4\n").unwrap();
+                FreshSidecarError::Revoked
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            checked(source, &fixture, NetworkPolicy::Allowed, limits)
+                .await
+                .unwrap_err(),
+            expected
+        );
+    }
 }

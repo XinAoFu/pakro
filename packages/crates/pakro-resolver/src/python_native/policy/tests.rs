@@ -877,10 +877,10 @@ fn exact_yanked_exception_uses_the_actual_constraint_and_observed_alternative() 
     assert_eq!(plan(&roots, &d, &p).selected[0].key, key(2));
     d.metadata.get_mut(&key(2)).unwrap().rejection = Some(CandidateRejection::RequiresPython);
     assert_eq!(plan(&roots, &d, &p).selected[0].key, key(1));
-    assert_eq!(
-        solve(&[req("demo", ">=1")], &d, &p).unwrap_err(),
-        NativeSolveError::NoSolution
-    );
+    assert!(matches!(
+        solve(&[req("demo", ">=1")], &d, &p),
+        Err(NativeSolveError::NoSolution(_))
+    ));
 }
 
 #[test]
@@ -939,13 +939,13 @@ fn policy_limits_are_positive_and_charge_across_rounds_before_retention() {
             ..exact
         },
     ] {
-        assert_eq!(
-            solve_step_with_policy(&roots, &d, &reject, Default::default(), limits).unwrap_err(),
-            NativeSolveError::Limit
-        );
+        assert!(matches!(
+            solve_step_with_policy(&roots, &d, &reject, Default::default(), limits),
+            Err(NativeSolveError::Limit(_))
+        ));
     }
     let doubled = [req("demo", ">=1"), req("demo", "<3")];
-    assert_eq!(
+    assert!(matches!(
         solve_step_with_policy(
             &doubled,
             &d,
@@ -955,10 +955,9 @@ fn policy_limits_are_positive_and_charge_across_rounds_before_retention() {
                 max_propagation_steps: 1,
                 ..defaults
             }
-        )
-        .unwrap_err(),
-        NativeSolveError::Limit
-    );
+        ),
+        Err(NativeSolveError::Limit(_))
+    ));
     let mut two_projects = basic();
     two_projects.candidate("other", "1", 3, Some(vec![]));
     let roots = [req("demo", ">=1"), req("other", ">=1")];
@@ -976,7 +975,7 @@ fn policy_limits_are_positive_and_charge_across_rounds_before_retention() {
         ),
         Ok(SolveStep::Complete(_))
     ));
-    assert_eq!(
+    assert!(matches!(
         solve_step_with_policy(
             &roots,
             &two_projects,
@@ -986,10 +985,9 @@ fn policy_limits_are_positive_and_charge_across_rounds_before_retention() {
                 max_nogood_terms: 1,
                 ..defaults
             }
-        )
-        .unwrap_err(),
-        NativeSolveError::Limit
-    );
+        ),
+        Err(NativeSolveError::Limit(_))
+    ));
 }
 
 #[test]
@@ -1002,7 +1000,10 @@ fn callback_errors_remain_typed_and_do_not_grant_a_complete_plan() {
             ActivePolicyError::InvalidInput,
             NativeSolveError::InvalidInput,
         ),
-        (ActivePolicyError::Limit, NativeSolveError::Limit),
+        (
+            ActivePolicyError::Limit,
+            NativeSolveError::Limit("policy.callback_limit"),
+        ),
     ] {
         assert_eq!(
             solve(

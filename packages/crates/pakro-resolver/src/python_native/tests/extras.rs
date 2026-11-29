@@ -233,10 +233,10 @@ fn truth_state_expansion_extra_references_fields_and_work_are_prechecked() {
             ..Default::default()
         },
     ] {
-        assert_eq!(
-            solve_step(&roots, &d, limits).unwrap_err(),
-            NativeSolveError::Limit
-        );
+        assert!(matches!(
+            solve_step(&roots, &d, limits),
+            Err(NativeSolveError::Limit(_))
+        ));
     }
     let mut overflow = Depot::default();
     let bits = usize::BITS as usize;
@@ -260,10 +260,10 @@ fn truth_state_expansion_extra_references_fields_and_work_are_prechecked() {
         max_truth_work: usize::MAX,
         ..Default::default()
     };
-    assert_eq!(
-        solve_step(&[request("demo", &[])], &overflow, limits).unwrap_err(),
-        NativeSolveError::Limit
-    );
+    assert!(matches!(
+        solve_step(&[request("demo", &[])], &overflow, limits),
+        Err(NativeSolveError::Limit(_))
+    ));
 }
 
 #[test]
@@ -337,8 +337,8 @@ fn an_always_true_monotone_guard_cannot_invent_an_extra_to_evade_no_solution() {
         vec![conditional("bad", &["fast"], &[0, 1])],
     );
     d.projects.insert("bad".into(), vec![]);
-    assert_eq!(
-        solve_step(&[request("demo", &[])], &d, NativeSolveLimits::default()).unwrap_err(),
-        NativeSolveError::NoSolution
-    );
+    assert!(matches!(
+        solve_step(&[request("demo", &[])], &d, NativeSolveLimits::default()),
+        Err(NativeSolveError::NoSolution(_))
+    ));
 }

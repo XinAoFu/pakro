@@ -106,16 +106,15 @@ fn unused_scope_names_are_bounded_before_owned_copies_or_http() {
     let mut context = fixture.context(&endpoints, &policy);
     context.limits.max_utf8_bytes = 256;
     let scopes = [RegistryRootScope::ProjectExtras(vec!["x".repeat(257)])];
-    assert_eq!(
+    assert!(matches!(
         ResolveRegistryDepot::new_scoped(
             &root,
             &["demo-pkg; python_version<'2'"],
             &scopes,
             context
-        )
-        .unwrap_err(),
-        RegistryDepotError::Limit
-    );
+        ),
+        Err(RegistryDepotError::Limit(_))
+    ));
     assert!(peer.requests().is_empty());
 }
 

@@ -72,50 +72,7 @@ fn validate_pypi_wheel_files(value: &Value) -> Result<()> {
         .pointer("/info/version")
         .and_then(Value::as_str)
         .ok_or_else(|| bad("missing distribution version"))?;
-    let expected_version =
-        Version::from_str(raw_version).map_err(|_| bad("distribution version is not PEP 440"))?;
-    let expected_name = normalize_py_name(package);
-    let Some(files) = value.get("urls").and_then(Value::as_array) else {
-        return Ok(());
-    };
-    for file in files {
-        let kind = match file.get("packagetype") {
-            None => None,
-            Some(Value::String(kind)) if matches!(kind.as_str(), "bdist_wheel" | "sdist") => {
-                Some(kind.as_str())
-            }
-            Some(_) => return Err(bad("unsupported or invalid distribution kind")),
-        };
-        let Some(filename) = file.get("filename").and_then(Value::as_str) else {
-            if kind == Some("bdist_wheel") {
-                return Err(bad("wheel file has no filename"));
-            }
-            continue;
-        };
-        let invalid = |reason: &str| IndexError::InvalidWheelArtifact {
-            filename: filename.to_string(),
-            reason: reason.to_string(),
-        };
-        if !filename.ends_with(".whl") {
-            if kind == Some("bdist_wheel") {
-                return Err(invalid("wheel distribution kind has no wheel filename"));
-            }
-            continue;
-        }
-        if kind == Some("sdist") {
-            return Err(invalid("wheel filename is marked as sdist"));
-        }
-        let wheel =
-            parse_wheel_filename(filename).ok_or_else(|| invalid("invalid wheel filename"))?;
-        if normalize_py_name(&wheel.name) != expected_name {
-            return Err(invalid("filename distribution differs from metadata"));
-        }
-        let version = Version::from_str(&wheel.version)
-            .map_err(|_| invalid("filename version is not PEP 440"))?;
-        if version != expected_version {
-            return Err(invalid("filename version differs from metadata"));
-        }
-    }
+    Version::from_str(raw_version).map_err(|_| bad("distribution version is not PEP 440"))?;
     Ok(())
 }
 
@@ -172,6 +129,8 @@ fn parse_pypi_response_with_environment(
             });
         }
     }
+    let expected_name = normalize_py_name(name);
+    let expected_version = Version::from_str(version).ok();
     let mut artifacts = vec![];
     if let Some(urls) = value.get("urls").and_then(Value::as_array) {
         for url_entry in urls {
@@ -180,12 +139,33 @@ fn parse_pypi_response_with_environment(
             let (Some(filename), Some(url)) = (filename, url) else {
                 continue;
             };
-            let kind = if filename.ends_with(".whl") {
-                match parse_wheel_filename(filename) {
-                    Some(wheel) => ArtifactKind::Wheel(wheel.tags),
-                    None => continue,
+            let packagetype = match url_entry.get("packagetype") {
+                None => None,
+                Some(Value::String(kind)) if kind == "bdist_wheel" || kind == "sdist" => {
+                    Some(kind.as_str())
                 }
+                Some(_) => continue,
+            };
+            let kind = if filename.ends_with(".whl") {
+                if packagetype == Some("sdist") {
+                    continue;
+                }
+                let Some(wheel) = parse_wheel_filename(filename) else {
+                    continue;
+                };
+                if normalize_py_name(&wheel.name) != expected_name {
+                    continue;
+                }
+                if let Some(expected) = &expected_version
+                    && Version::from_str(&wheel.version).ok().as_ref() != Some(expected)
+                {
+                    continue;
+                }
+                ArtifactKind::Wheel(wheel.tags)
             } else {
+                if packagetype == Some("bdist_wheel") {
+                    continue;
+                }
                 ArtifactKind::Sdist
             };
             artifacts.push(ArtifactDescriptor {

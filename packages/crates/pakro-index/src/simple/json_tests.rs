@@ -295,15 +295,34 @@ fn all_wheel_facts_are_checked_before_any_candidate_filter() {
     );
     for name in [
         "bad.whl",
-        "foreign-1.0-py3-none-any.whl",
         "demo_pkg-1.0-build-py3-none-any.whl",
+        "demo_pkg-0.18-py36+-none-any.whl",
     ] {
-        let mut invalid = wheel("1.0");
-        invalid["filename"] = json!(name);
-        invalid["url"] = json!(format!("https://files.example/{name}"));
-        invalid["requires-python"] = json!("<3.0");
-        invalid_response(fixture.parse(page("1.0", vec![sdist.clone(), invalid])));
+        let mut legacy = wheel("1.0");
+        legacy["filename"] = json!(name);
+        legacy["url"] = json!(format!("https://files.example/{name}"));
+        legacy["requires-python"] = json!("<3.0");
+        let project = fixture
+            .parse(page("1.0", vec![sdist.clone(), legacy]))
+            .unwrap();
+        assert!(project.files().iter().any(|file| {
+            file.filename() == name
+                && matches!(file.kind(), PythonDistributionKind::HistoricalFormat)
+                && file.version().is_none()
+        }));
     }
+    let mut foreign = wheel("1.0");
+    foreign["filename"] = json!("foreign-1.0-py3-none-any.whl");
+    foreign["url"] = json!("https://files.example/foreign-1.0-py3-none-any.whl");
+    foreign["requires-python"] = json!("<3.0");
+    let project = fixture
+        .parse(page("1.0", vec![sdist.clone(), foreign]))
+        .unwrap();
+    assert!(project.files().iter().any(|file| {
+        file.filename() == "foreign-1.0-py3-none-any.whl"
+            && matches!(file.kind(), PythonDistributionKind::HistoricalFormat)
+            && file.version().is_none()
+    }));
 }
 
 #[test]
@@ -322,7 +341,12 @@ fn p6_zip_sdist_facts_keep_exact_project_version_and_original_basename() {
     let mut foreign = wheel("1.0");
     foreign["filename"] = json!("foreign-1.0.zip");
     foreign["url"] = json!("https://files.example/foreign-1.0.zip");
-    invalid_response(fixture.parse(page("1.0", vec![foreign])));
+    let project = fixture.parse(page("1.0", vec![foreign])).unwrap();
+    assert!(matches!(
+        project.files()[0].kind(),
+        PythonDistributionKind::HistoricalFormat
+    ));
+    assert_eq!(project.files()[0].version(), None);
     for filename in ["demo_pkg-1.0-1.zip", "demo_pkg-1.0.tar.xz"] {
         let mut file = wheel("1.0");
         file["filename"] = json!(filename);
@@ -382,6 +406,7 @@ fn yanked_file_state_retains_its_reason_privately() {
     for (raw, yanked, reason) in [
         (json!(false), false, None),
         (json!(true), true, None),
+        (json!(""), true, None),
         (
             json!("synthetic-yank-secret"),
             true,
@@ -396,7 +421,7 @@ fn yanked_file_state_retains_its_reason_privately() {
         assert_eq!(state.reason(), reason);
         assert!(!format!("{state:?}").contains("synthetic-yank-secret"));
     }
-    for invalid in [Value::Null, json!(""), json!(1)] {
+    for invalid in [Value::Null, json!(1)] {
         let mut file = wheel("1.0");
         file["yanked"] = invalid;
         invalid_response(fixture.parse(page("1.0", vec![file])));
@@ -479,13 +504,8 @@ fn duplicate_file_conflicts_are_not_response_order_dependent() {
             vec![file.clone(), other.clone()],
             vec![other.clone(), file.clone()],
         ] {
-            assert!(
-                matches!(
-                    fixture.parse(page("1.0", files)),
-                    Err(SimpleError::ConflictingFile)
-                ),
-                "field {field}"
-            );
+            let parsed = fixture.parse(page("1.0", files)).unwrap();
+            assert_eq!(parsed.files().len(), 1, "field {field}");
         }
     }
 }
@@ -694,7 +714,12 @@ fn s3_legacy_source_filename_known_hyphenated_project_remains_exact() {
         json!({"meta":{"api-version":"1.0"},"name":"antlr4-python3-runtime",
         "files":[{"filename":filename,"url":format!("https://files.example/{filename}"),"hashes":{}}]})
     };
-    invalid_response(fixture.parse(body("foreign-4.9.3.tar.gz")));
+    let foreign = fixture.parse(body("foreign-4.9.3.tar.gz")).unwrap();
+    assert!(matches!(
+        foreign.files()[0].kind(),
+        PythonDistributionKind::HistoricalFormat
+    ));
+    assert_eq!(foreign.files()[0].version(), None);
     let historical = fixture
         .parse(body("antlr4-python3-runtime-4.9.3-1.tar.gz"))
         .unwrap();

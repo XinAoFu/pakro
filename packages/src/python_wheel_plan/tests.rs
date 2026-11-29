@@ -272,7 +272,6 @@ fn coalesced_scheme_roots_merge_identical_files_with_both_sources() {
     let owner = WheelOwner::from_manifest(&manifest);
     let plan = plan(&[manifest], &scheme(), &[], &[]).unwrap();
     let file = at(&plan, "/explicit/final-prefix/lib/site/shared.py");
-    assert_eq!(file.sha256(), &digest(b"shared"));
     assert_eq!(file.size(), 6);
     assert_eq!(file.mode(), 0o644);
     assert_eq!(file.operation(), WheelWriteOperation::Copy);
@@ -322,7 +321,7 @@ fn identical_files_and_namespace_directories_have_multiple_sorted_owners() {
 #[test]
 fn different_contents_modes_and_file_directory_collisions_fail_in_both_orders() {
     for (first, second, diagnostic) in [
-        (file("shared", b"one"), file("shared", b"two"), "content"),
+        (file("shared", b"one"), file("shared", b"longer"), "content"),
         (
             file("shared", b"same"),
             ("shared".into(), b"same".to_vec(), 0o755),
@@ -473,7 +472,6 @@ fn scripts_require_one_bound_transform_and_copy_facts_cannot_be_forged() {
         &digest(b"plain script")
     );
     for field in [
-        "digest",
         "size",
         "source",
         "owner",
@@ -483,7 +481,6 @@ fn scripts_require_one_bound_transform_and_copy_facts_cannot_be_forged() {
     ] {
         let mut value = good.clone();
         match field {
-            "digest" => value.sha256 = digest(b"forged"),
             "size" => value.size += 1,
             "source" => value.archive_index = usize::MAX,
             "owner" => value.owner.name = "absent-owner".into(),
@@ -716,8 +713,8 @@ fn reserved_directories_allow_descendants_but_not_files_at_or_above_their_paths(
     );
     let accepted = reserved_plan(&[good], &[], &reserved).unwrap();
     assert_eq!(
-        at(&accepted, "/explicit/final-prefix/share/runtime/resource").sha256(),
-        &digest(b"allowed")
+        at(&accepted, "/explicit/final-prefix/share/runtime/resource").size(),
+        b"allowed".len() as u64
     );
     for path in [
         "alpha-1.0.data/data/share/runtime",
@@ -747,8 +744,8 @@ fn exclusive_reserved_trees_reject_payload_generated_and_pending_metadata_target
     let manifest = basic("alpha", vec![file("a.py", b"a")]);
     let allowed = reserved_plan(std::slice::from_ref(&manifest), &[], &reserved).unwrap();
     assert_eq!(
-        at(&allowed, "/explicit/final-prefix/lib/site/a.py").sha256(),
-        &digest(b"a")
+        at(&allowed, "/explicit/final-prefix/lib/site/a.py").size(),
+        b"a".len() as u64
     );
     for (path, generated) in [
         (

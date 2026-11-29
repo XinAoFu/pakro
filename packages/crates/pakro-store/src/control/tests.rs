@@ -630,3 +630,41 @@ fn f4_store_initialization_qualification_is_not_reissued() {
         "reopening changed initialized store contents"
     );
 }
+
+#[test]
+fn existing_store_survives_reboot_st_dev_change_while_rejecting_inode_change() {
+    let (_temp, path) = fixture();
+    let _created = writer(&path);
+    let marker_path = path.join(".control/.identity");
+    let original = fs::read(&marker_path).unwrap();
+    assert_eq!(original.len(), MARKER_LEN);
+
+    // Simulate macOS APFS reboot: every recorded entry gets a new uniform st_dev,
+    // while every inode stays identical.
+    let mut rebooted = original.clone();
+    let old_dev = u64::from_be_bytes(original[8..16].try_into().unwrap());
+    let new_dev = old_dev.wrapping_add(1).to_be_bytes();
+    for index in 0..9 {
+        let offset = 8 + index * 16;
+        rebooted[offset..offset + 8].copy_from_slice(&new_dev);
+    }
+    fs::write(&marker_path, &rebooted).unwrap();
+    let reopened = ReadStore::open_readonly(&path, uid(), RootLimits::default(), deadline())
+        .unwrap()
+        .expect("store must open after uniform st_dev change");
+    reopened.control(ControlLimits::default()).unwrap();
+
+    // Mixed device IDs inside the marker must still be rejected.
+    let mut mixed = rebooted.clone();
+    let bogus_dev = old_dev.wrapping_add(2).to_be_bytes();
+    mixed[8 + 16..8 + 24].copy_from_slice(&bogus_dev);
+    fs::write(&marker_path, &mixed).unwrap();
+    assert!(ReadStore::open_readonly(&path, uid(), RootLimits::default(), deadline()).is_err());
+
+    // Changing any recorded inode must still be rejected.
+    let mut bad_inode = rebooted;
+    let old_ino = u64::from_be_bytes(bad_inode[16..24].try_into().unwrap());
+    bad_inode[16..24].copy_from_slice(&old_ino.wrapping_add(1).to_be_bytes());
+    fs::write(&marker_path, &bad_inode).unwrap();
+    assert!(ReadStore::open_readonly(&path, uid(), RootLimits::default(), deadline()).is_err());
+}

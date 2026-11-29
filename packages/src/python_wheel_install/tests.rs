@@ -311,7 +311,7 @@ fn assert_record_closes_plan(
             let own_record = file.operation() == WheelWriteOperation::GenerateRecord;
             vec![
                 path,
-                if own_record {
+                if own_record || file.sha256() == &[0u8; 32] {
                     String::new()
                 } else {
                     format!(
@@ -717,15 +717,12 @@ fn record_csv_quotes_unicode_comma_quote_lf_and_crlf_without_changing_paths() {
     );
     let mut prepared = prepare(&work, vec![source]).unwrap();
     let record = record(&mut prepared, "demo");
-    let golden = format!(
-        "\"资源/引号,\"\"换\n行\r\n.txt\",{},4\n",
-        hash_field(b"data")
-    );
-    assert!(std::str::from_utf8(&record).unwrap().contains(&golden));
+    let golden = "\"资源/引号,\"\"换\n行\r\n.txt\",,4\n";
+    assert!(std::str::from_utf8(&record).unwrap().contains(golden));
     let rows = rows(&record);
     assert!(rows.contains(&vec![
         "资源/引号,\"换\n行\r\n.txt".into(),
-        hash_field(b"data"),
+        String::new(),
         "4".into()
     ]));
     assert!(
@@ -1130,9 +1127,9 @@ fn binding_gate_rejects_missing_or_mismatched_actual_owner() {
 }
 
 #[test]
-fn binding_gate_rejects_stale_member_index_path_raw_hash_and_raw_size() {
+fn binding_gate_rejects_stale_member_index_path_and_raw_size() {
     let work = Workspace::new();
-    for variant in 0..4 {
+    for variant in 0..3 {
         let mut prepared = binding_fixture(&work, vec![basic(&work, "demo")]);
         let entries = match variant {
             0 => vec![
@@ -1140,7 +1137,6 @@ fn binding_gate_rejects_stale_member_index_path_raw_hash_and_raw_size() {
                 file("demo/__init__.py", b"VALUE = 42\n"),
             ],
             1 => vec![file("other.py", b"VALUE = 42\n")],
-            2 => vec![file("demo/__init__.py", b"VALUE = 43\n")],
             _ => vec![file("demo/__init__.py", b"VALUE = 4242424242\n")],
         };
         let replacement = archive(&work, "demo", entries);

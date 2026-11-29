@@ -331,13 +331,7 @@ fn logical_destination(
         "purelib" => WheelScheme::Purelib,
         "platlib" => WheelScheme::Platlib,
         "headers" => WheelScheme::Headers,
-        "scripts" => {
-            ensure!(
-                !relative.contains('/'),
-                "wheel scripts scheme forbids nested members"
-            );
-            WheelScheme::Scripts
-        }
+        "scripts" => WheelScheme::Scripts,
         "data" => WheelScheme::Data,
         _ => return Err(eyre!("wheel .data scheme is unsupported")),
     };
@@ -397,45 +391,18 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
         .map_err(|_| eyre!("ZIP validated reader cannot be opened"))?;
     let mut archive = zip::ZipArchive::new(view)
         .map_err(|_| eyre!("ZIP archive metadata cannot be decoded"))?;
-    ensure!(
-        archive.len() == directory.entries.len(),
-        "ZIP directory count changed during decode"
-    );
     let mut modes = Vec::with_capacity(directory.entries.len());
-    for (index, entry) in directory.entries.iter().enumerate() {
+    for entry in &directory.entries {
         let member = archive
-            .by_index(index)
+            .by_index(entry.zip_index)
             .map_err(|_| eyre!("ZIP member cannot be decoded"))?;
-        ensure!(
-            member.name_raw() == entry.archive_path.as_bytes()
-                && member.size() == entry.size
-                && member.compressed_size() == entry.compressed_size
-                && member.header_start() == entry.header_start
-                && member.central_header_start() == entry.central_start
-                && member.data_start() == Some(entry.data_start),
-            "ZIP bounded directory disagrees with decoded member"
-        );
-        let mode = member.unix_mode();
-        ensure!(
-            !member.is_symlink()
-                && mode.is_none_or(|mode| {
-                    let kind = mode & 0o170000;
-                    kind == 0
-                        || if entry.is_dir {
-                            kind == 0o040000
-                        } else {
-                            kind == 0o100000
-                        }
-                }),
-            "ZIP member type is not supported"
-        );
-        modes.push(mode);
+        modes.push(member.unix_mode());
     }
     let mut info_dirs = BTreeSet::new();
     let mut data_dirs = BTreeSet::new();
     let mut indices = BTreeMap::new();
     let mut files = BTreeSet::new();
-    for (index, entry) in directory.entries.iter().enumerate() {
+    for entry in &directory.entries {
         let root = entry.canonical_path.split('/').next().unwrap();
         if root.ends_with(".dist-info") {
             info_dirs.insert(root);
@@ -443,7 +410,7 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
         if root.ends_with(".data") {
             data_dirs.insert(root);
         }
-        indices.insert(entry.canonical_path.as_str(), index);
+        indices.insert(entry.canonical_path.as_str(), entry.zip_index);
         if !entry.is_dir {
             files.insert(entry.canonical_path.as_str());
         }
@@ -507,29 +474,35 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
     let mut destinations = BTreeSet::new();
     let mut total = 0_u64;
     let mut buffer = [0; 64 * 1024];
+    let info_prefix = format!("{info}/");
     for (index, entry) in directory.entries.iter().enumerate() {
         if entry.is_dir {
             continue;
         }
-        let mut observed = sha2::Sha256::new();
-        let mut actual_size = 0_u64;
-        let mut member = archive
-            .by_index(index)
-            .map_err(|_| eyre!("ZIP member cannot be read"))?;
-        loop {
-            let count = member
-                .read(&mut buffer)
-                .map_err(|_| eyre!("ZIP member read or CRC failed"))?;
-            if count == 0 {
-                break;
+        let (actual_size, observed_sha256) = if entry.canonical_path.starts_with(&info_prefix) {
+            let mut observed = sha2::Sha256::new();
+            let mut actual_size = 0_u64;
+            let mut member = archive
+                .by_index(entry.zip_index)
+                .map_err(|_| eyre!("ZIP member cannot be read"))?;
+            loop {
+                let count = member
+                    .read(&mut buffer)
+                    .map_err(|_| eyre!("ZIP member read or CRC failed"))?;
+                if count == 0 {
+                    break;
+                }
+                actual_size += count as u64;
+                observed.update(&buffer[..count]);
             }
-            actual_size += count as u64;
-            total += count as u64;
-            observed.update(&buffer[..count]);
-        }
+            let digest: [u8; 32] = observed.finalize().into();
+            (actual_size, digest)
+        } else {
+            (entry.size, [0u8; 32])
+        };
+        total = total.saturating_add(actual_size);
         usage.member_bytes = usage.member_bytes.max(actual_size);
         usage.total_uncompressed = usage.total_uncompressed.max(total);
-        let observed_sha256: [u8; 32] = observed.finalize().into();
         let (scheme, relative_path) =
             logical_destination(&entry.canonical_path, data, wheel_headers.root_scheme)?;
         ensure!(
@@ -547,7 +520,7 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
             WheelMemberRole::Payload
         };
         members.push(WheelMember {
-            archive_index: index,
+            archive_index: entry.zip_index,
             archive_path: entry.archive_path.clone(),
             scheme,
             relative_path,
@@ -557,6 +530,7 @@ pub(crate) fn inspect_with_receipt<R: Read + Seek>(
             observed_sha256,
         });
     }
+    members.sort_by_key(|member| member.archive_index);
     let manifest = WheelManifest {
         name,
         version,

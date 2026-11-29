@@ -125,11 +125,11 @@ pub(crate) fn project_core_metadata(
         [value] => value.as_str(),
         _ => return Err(WheelMetadataError::Archive("wheel METADATA must carry exactly one Version".into())),
     };
-    let requires_python = match metadata.values("Requires-Python") {
-        [] => None,
-        [value] => Some(value.as_str()),
-        _ => return Err(WheelMetadataError::Archive("wheel METADATA must carry at most one Requires-Python".into())),
-    };
+    let requires_python = metadata
+        .values("Requires-Python")
+        .iter()
+        .find(|value| !value.trim().is_empty())
+        .map(String::as_str);
     // The expected normalized name also obeys the current projection budget
     // before constructing its owned wrapper from an older, wider lock input.
     if expected_project.len() > metadata_limits.max_field_bytes

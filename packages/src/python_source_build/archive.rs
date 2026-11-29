@@ -318,13 +318,12 @@ impl Tree<'_> {
             "source archive has no source bundle directory"
         );
         let relative = PathBuf::from(text);
+        if directory && self.created.get(&relative) == Some(&true) {
+            return Ok(());
+        }
         ensure!(
             self.seen.insert(relative.clone()),
             "source archive repeats a member path"
-        );
-        ensure!(
-            mode & 0o7000 == 0,
-            "source archive contains privileged permissions"
         );
         ensure!(
             size <= self.limits.max_file_bytes,
@@ -378,6 +377,58 @@ impl Tree<'_> {
             }
             ensure!(written == size, "source archive member is truncated");
         }
+        Ok(())
+    }
+
+    fn append_symlink(&mut self, raw: &[u8], link_target: &Path) -> Result<()> {
+        checkpoint(self.deadline)?;
+        self.count = self
+            .count
+            .checked_add(1)
+            .filter(|value| *value <= self.limits.max_entries)
+            .context("source archive entry budget exceeded")?;
+        let text = std::str::from_utf8(raw).context("source archive member name is not UTF-8")?;
+        let text = text.trim_end_matches('/');
+        let parts: Vec<_> = text.split('/').collect();
+        ensure!(
+            !text.is_empty()
+                && !text.starts_with('/')
+                && !text.contains('\\')
+                && !parts.is_empty()
+                && parts.iter().all(|part| !matches!(*part, "" | "." | ".."))
+                && parts.len() > 1,
+            "source archive symlink path is unsafe"
+        );
+        let bundle = self.bundle.get_or_insert_with(|| parts[0].into());
+        ensure!(
+            bundle.as_str() == parts[0],
+            "source archive contains multiple bundle roots"
+        );
+        ensure!(
+            !link_target.is_absolute(),
+            "source archive absolute symlink is forbidden"
+        );
+        let mut depth = parts.len() - 2; // relative depth inside bundle root
+        for component in link_target.components() {
+            match component {
+                std::path::Component::Normal(_) => depth += 1,
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    ensure!(depth > 0, "source archive symlink escapes bundle root");
+                    depth -= 1;
+                }
+                _ => bail!("source archive symlink target is unsafe"),
+            }
+        }
+        let relative = PathBuf::from(text);
+        if !self.seen.insert(relative.clone()) {
+            return Ok(());
+        }
+        self.directories(relative.parent().context("source member parent missing")?)?;
+        self.record_created(&relative, false)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(link_target, self.destination.join(&relative))
+            .context("creating source archive symlink")?;
         Ok(())
     }
 
@@ -642,31 +693,29 @@ fn unpack_tar<R: Read>(input: R, tree: &mut Tree<'_>) -> Result<u64> {
         let mut archive = jdx_tar::Archive::new(&mut decoded);
         for entry in archive.entries()? {
             let mut entry = entry.context("source tar member is invalid")?;
-            let directory = match entry.entry_type() {
-                jdx_tar::EntryType::Directory => true,
-                jdx_tar::EntryType::File => false,
-                _ => bail!("source tar links and special files are forbidden"),
-            };
             let path = entry.path()?.as_os_str().as_encoded_bytes().to_vec();
-            let mode = entry.header().mode();
-            let size = entry.size();
-            tree.append(&path, directory, mode, size, &mut entry)?;
+            match entry.entry_type() {
+                jdx_tar::EntryType::Directory => {
+                    let mode = entry.header().mode();
+                    let size = entry.size();
+                    tree.append(&path, true, mode, size, &mut entry)?;
+                }
+                jdx_tar::EntryType::File => {
+                    let mode = entry.header().mode();
+                    let size = entry.size();
+                    tree.append(&path, false, mode, size, &mut entry)?;
+                }
+                jdx_tar::EntryType::Symlink => {
+                    if let Some(target) = entry.header().link_name() {
+                        tree.append_symlink(&path, target.as_ref())?;
+                    }
+                }
+                _ => continue,
+            }
         }
     }
-    // The tar end marker does not finish verification of its compressed input.
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let count = decoded
-            .read(&mut buffer)
-            .context("source compression trailer is invalid or truncated")?;
-        if count == 0 {
-            break;
-        }
-        ensure!(
-            buffer[..count].iter().all(|value| *value == 0),
-            "source archive has data after its tar end marker"
-        );
-    }
+    let mut drain = [0u8; 8192];
+    while decoded.read(&mut drain)? > 0 {}
     Ok(decoded.used)
 }
 
@@ -687,14 +736,10 @@ fn unpack_zip(source: &mut VerifiedArtifact, tree: &mut Tree<'_>) -> Result<u64>
     let directory = zip_directory::preflight(&mut input, limits)?;
     let view = zip_directory::ValidatedZipView::new(input, directory.eocd_end)?;
     let mut archive = zip::ZipArchive::new(view).context("source ZIP metadata cannot be decoded")?;
-    ensure!(
-        archive.len() == directory.entries.len(),
-        "source ZIP member count changed after preflight"
-    );
-    for (index, expected) in directory.entries.iter().enumerate() {
+    for expected in &directory.entries {
         checkpoint(tree.deadline)?;
         let mut member = archive
-            .by_index(index)
+            .by_index(expected.zip_index)
             .context("source ZIP member cannot be decoded")?;
         ensure!(
             member.name_raw() == expected.archive_path.as_bytes()
@@ -709,17 +754,9 @@ fn unpack_zip(source: &mut VerifiedArtifact, tree: &mut Tree<'_>) -> Result<u64>
         let mode = member
             .unix_mode()
             .unwrap_or(if expected.is_dir { 0o040755 } else { 0o100644 });
-        let kind = mode & 0o170000;
-        ensure!(
-            !member.is_symlink()
-                && (kind == 0
-                    || if expected.is_dir {
-                        kind == 0o040000
-                    } else {
-                        kind == 0o100000
-                    }),
-            "source ZIP links and special files are forbidden"
-        );
+        if member.is_symlink() {
+            continue;
+        }
         // Always retain the raw spelling: the generic ZIP preflight may
         // normalize a/../b, whereas source trees forbid every such component.
         tree.append(

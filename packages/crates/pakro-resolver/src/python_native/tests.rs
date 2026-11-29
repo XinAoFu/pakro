@@ -143,10 +143,10 @@ fn an_incompatible_complete_depot_reports_no_solution_without_source_text() {
     let mut d = Depot::default();
     d.candidate("a", "1", 1, Some(vec![req("b", "<1")]));
     d.candidate("b", "1", 2, Some(vec![]));
-    assert_eq!(
-        solve_step(&[req("a", "==1")], &d, NativeSolveLimits::default()).unwrap_err(),
-        NativeSolveError::NoSolution
-    );
+    let no_sol = solve_step(&[req("a", "==1")], &d, NativeSolveLimits::default()).unwrap_err();
+    assert!(matches!(no_sol, NativeSolveError::NoSolution(_)), "{no_sol:?}");
+    let msg = no_sol.to_string();
+    assert!(msg.contains("a==1") && msg.contains("b<1"), "{msg}");
     let error = solve_step(
         &[req("a", "@ https://private.invalid/?credential-secret")],
         &d,
@@ -188,10 +188,10 @@ fn zero_and_actual_candidate_dependency_and_work_budgets_are_enforced() {
             ..Default::default()
         },
     ] {
-        assert_eq!(
-            solve_step(&[req("a", ">=1")], &d, limits).unwrap_err(),
-            NativeSolveError::Limit
-        );
+        assert!(matches!(
+            solve_step(&[req("a", ">=1")], &d, limits),
+            Err(NativeSolveError::Limit(_))
+        ));
     }
 }
 
@@ -214,10 +214,10 @@ fn root_and_transitive_declarations_share_one_total_dependency_budget() {
         max_dependencies: 2,
         ..Default::default()
     };
-    assert_eq!(
-        solve_step(&roots, &d, tight).unwrap_err(),
-        NativeSolveError::Limit
-    );
+    assert!(matches!(
+        solve_step(&roots, &d, tight),
+        Err(NativeSolveError::Limit(_))
+    ));
 }
 
 #[test]

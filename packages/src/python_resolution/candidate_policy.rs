@@ -400,14 +400,14 @@ fn order_kernel<'a>(
             .version()
             .map(|version| {
                 budget.text(version)?;
-                Version::from_str(version).map_err(|_| CandidatePolicyError::InvalidInput)
+                Ok::<_, CandidatePolicyError>(Version::from_str(version).ok())
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let compatible = match file.requires_python() {
             Some(spec) => {
                 budget.text(spec)?;
-                python_requires_matches_for_context(spec, python)
-                    .map_err(|_| CandidatePolicyError::InvalidInput)?
+                python_requires_matches_for_context(spec, python).unwrap_or(false)
             }
             None => true,
         };
@@ -421,9 +421,9 @@ fn order_kernel<'a>(
     {
         let (rank, tags, build) = match file.kind() {
             PythonDistributionKind::Wheel(wheel) => {
-                let rank = supported
-                    .plan_rank(&wheel.tags)
-                    .map_err(|_| CandidatePolicyError::InvalidInput)?;
+                let Ok(rank) = supported.plan_rank(&wheel.tags) else {
+                    continue;
+                };
                 budget.work(rank.work_bound())?;
                 let Some(rank) = rank.best_rank() else {
                     continue;
@@ -433,8 +433,12 @@ fn order_kernel<'a>(
             PythonDistributionKind::Sdist if policy.sdists == Sdists::Include => (None, None, None),
             _ => continue,
         };
-        let version = version.ok_or(CandidatePolicyError::InvalidInput)?;
-        let candidate_text = file.version().ok_or(CandidatePolicyError::InvalidInput)?;
+        let Some(version) = version else {
+            continue;
+        };
+        let Some(candidate_text) = file.version() else {
+            continue;
+        };
         let mut matches = true;
         for spec in &parsed {
             matches &= spec.matches(candidate_text).map_err(raw_constraint_error)?;

@@ -811,3 +811,26 @@ fn budgets_are_explicit_and_results_retain_the_original_project_and_file_indices
     assert_ne!(result.project().source(), other_result.project().source());
     assert!(!std::ptr::eq(result.project(), other_result.project()));
 }
+
+#[test]
+fn malformed_historical_requires_python_skips_only_that_file() {
+    let mut broken = file("demo_pkg-1.0.0.dev0-py2.py3-none-any.whl");
+    broken["requires-python"] = json!(">= '2.7'");
+    let mut good = file("demo_pkg-1.5.4-py2.py3-none-any.whl");
+    good["requires-python"] = json!(">=3.7");
+    let p = project(vec![broken, good]);
+    assert_eq!(
+        names(&order(&p, &[">=1"], policy())),
+        ["demo_pkg-1.5.4-py2.py3-none-any.whl"]
+    );
+    let (ordered, _) = classify_candidate_universe(
+        &p,
+        &target(),
+        &python(),
+        policy(),
+        Default::default(),
+        &mut CandidatePolicyUsage::default(),
+    )
+    .unwrap();
+    assert_eq!(names(&ordered), ["demo_pkg-1.5.4-py2.py3-none-any.whl"]);
+}

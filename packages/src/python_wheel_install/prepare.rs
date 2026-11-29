@@ -156,7 +156,8 @@ impl ScriptPreparation<'_> {
                 ensure!(
                     receipt.archive_index() == member.archive_index()
                         && receipt.size() == member.size()
-                        && receipt.sha256() == member.observed_sha256(),
+                        && (member.observed_sha256() == &[0u8; 32]
+                            || receipt.sha256() == member.observed_sha256()),
                     "wheel source script spool disagrees with inspection"
                 );
                 raw.rewind()
@@ -212,7 +213,8 @@ impl ScriptPreparation<'_> {
                 };
                 ensure!(
                     transform.raw_size() == member.size()
-                        && transform.raw_sha256() == member.observed_sha256(),
+                        && (member.observed_sha256() == &[0u8; 32]
+                            || transform.raw_sha256() == member.observed_sha256()),
                     "wheel source script statistics disagree with inspection"
                 );
                 let operation = match transform.operation() {

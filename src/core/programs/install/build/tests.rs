@@ -785,10 +785,10 @@ async fn p3_update_reuses_original_source_inputs_only_for_the_same_runtime_and_t
                 Err(error) => error,
             };
             assert!(
-                error
-                    .chain()
-                    .any(|cause| cause.downcast_ref::<RegistryDepotError>()
-                        == Some(&RegistryDepotError::Limit)),
+                error.chain().any(|cause| matches!(
+                    cause.downcast_ref::<RegistryDepotError>(),
+                    Some(RegistryDepotError::Limit(_))
+                )),
                 "fresh build preparation must reach the multi-project dependency limit: {error:#}"
             );
             assert!(

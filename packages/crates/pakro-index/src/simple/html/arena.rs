@@ -20,7 +20,6 @@ pub(super) enum NodeData {
         attrs: Vec<Attribute>,
         template: Option<Handle>,
         integration: bool,
-        duplicate_attributes: bool,
     },
     Text(String),
     Other,
@@ -239,7 +238,6 @@ impl TreeSink for ArenaSink {
             attrs,
             template: fragment,
             integration: flags.mathml_annotation_xml_integration_point,
-            duplicate_attributes: flags.had_duplicate_attributes,
         });
         if let Some(fragment) = fragment {
             state.nodes[fragment].parent = Some(handle);

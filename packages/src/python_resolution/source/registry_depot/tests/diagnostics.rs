@@ -76,6 +76,7 @@ async fn f3_registry_diagnostics_preserve_http_status_without_locators() {
         message.contains("registry file acquisition failed"),
         "{message}"
     );
+    assert!(message.contains(DEMO), "{message}");
     assert!(
         message.contains("HTTP status is not successful: 503"),
         "{message}"
@@ -106,7 +107,7 @@ async fn f3_registry_diagnostics_preserve_project_http_status_without_locators()
     assert_eq!(peer.requests().len(), 1);
     let message = error.to_string();
     assert!(
-        message.contains("registry project acquisition failed"),
+        message.contains("registry project acquisition failed for demo-pkg"),
         "{message}"
     );
     assert!(
@@ -129,6 +130,7 @@ async fn f3_registry_diagnostics_preserve_advertised_digest_failure() {
         message.contains("registry file acquisition failed"),
         "{message}"
     );
+    assert!(message.contains(DEMO), "{message}");
     assert!(message.contains("bytes could not be verified"), "{message}");
 }
 
@@ -141,22 +143,47 @@ async fn f3_registry_diagnostics_preserve_wheel_inspection_failure() {
         message.contains("registry wheel inspection failed"),
         "{message}"
     );
+    assert!(message.contains(DEMO), "{message}");
     assert!(message.contains("archive inspection failed"), "{message}");
 }
 
 #[tokio::test]
-async fn f3_registry_diagnostics_preserve_sidecar_mismatch() {
-    let (error, requests) = failure(3).await;
-    assert_eq!(requests.len(), 3, "the real sidecar must be fetched");
+async fn f3_registry_diagnostics_explain_requires_python_mismatch_without_locators() {
+    let peer = Peer::new(|target| {
+        if target == "/simple/demo-pkg/" {
+            let mut newer = wire_file("demo_pkg-2.0-py3-none-any.whl");
+            newer["url"] =
+                serde_json::json!(format!("/files/demo_pkg-2.0-py3-none-any.whl?token={PRIVATE_QUERY}"));
+            newer["requires-python"] = serde_json::json!(">=3.99");
+            let mut older = wire_file(DEMO);
+            older["url"] = serde_json::json!(format!("/files/{DEMO}?token={PRIVATE_QUERY}"));
+            older["requires-python"] = serde_json::json!(">=3.8");
+            Reply::page("demo-pkg", vec![newer, older])
+        } else {
+            Reply::missing()
+        }
+    });
+    let fixture = Fixture::new(&peer);
+    let root = fixture.lock();
+    let endpoints = [fixture.endpoint()];
+    let policy = policy();
+    let error = ResolveRegistryDepot::new(
+        &root,
+        &["demo-pkg==2.0"],
+        fixture.context(&endpoints, &policy),
+    )
+    .unwrap()
+    .prepare()
+    .await
+    .expect_err("requires-python mismatch must fail");
     let message = error.to_string();
-    assert!(
-        message.contains("registry advertised metadata verification failed"),
-        "{message}"
-    );
-    assert!(
-        message.contains("differs from the complete actual wheel metadata"),
-        "{message}"
-    );
+    assert!(message.contains("demo-pkg==2.0"), "{message}");
+    assert!(message.contains(">=3.99"), "{message}");
+    assert!(message.contains("latest compatible"), "{message}");
+    assert!(message.contains("1.0"), "{message}");
+    for secret in [PRIVATE_QUERY, &peer.url] {
+        assert!(!message.contains(secret), "{message}");
+    }
 }
 
 #[tokio::test]
@@ -165,7 +192,7 @@ async fn f3_registry_diagnostics_preserve_metadata_input_failure() {
     assert_eq!(requests.len(), 2);
     let message = error.to_string();
     assert!(
-        message.contains("registry dependency metadata compilation failed"),
+        message.contains("registry dependency metadata compilation failed for demo-pkg==1.0"),
         "{message}"
     );
     assert!(
@@ -179,15 +206,15 @@ fn f3_registry_diagnostics_keep_original_deadline_priority() {
     assert_eq!(
         stage_error(
             Instant::now() - Duration::from_secs(1),
-            RegistryDepotError::NoSolution
+            RegistryDepotError::NoSolution("detail".into())
         ),
         RegistryDepotError::Deadline
     );
     assert_eq!(
         stage_error(
             Instant::now() + Duration::from_secs(5),
-            RegistryDepotError::NoSolution
+            RegistryDepotError::NoSolution("detail".into())
         ),
-        RegistryDepotError::NoSolution
+        RegistryDepotError::NoSolution("detail".into())
     );
 }

@@ -494,7 +494,7 @@ async fn firstproject_advances_only_on_actual_404_and_present_empty_stops() {
             assert_eq!(ready(result.unwrap()).plan().selected.len(), 1);
             assert_eq!(second.requests().len(), 2);
         } else {
-            assert!(matches!(result, Err(RegistryDepotError::NoSolution)));
+            assert!(matches!(result, Err(RegistryDepotError::NoSolution(_))));
             assert!(second.requests().is_empty());
         }
         assert_eq!(first.requests().len(), 1);
@@ -862,7 +862,8 @@ async fn sidecar_reserves_its_two_spools_in_addition_to_the_held_wheel() {
         .prepare()
         .await
         .unwrap_err();
-    assert_eq!(error, RegistryDepotError::Limit);
+    assert!(matches!(error, RegistryDepotError::Limit(_)), "{error:?}");
+    assert!(error.to_string().contains("max_retained_bytes"), "{error}");
     assert_eq!(
         peer.requests().len(),
         2,
@@ -895,7 +896,8 @@ async fn total_utf8_budget_includes_complete_actual_metadata_description() {
         .prepare()
         .await
         .unwrap_err();
-    assert_eq!(error, RegistryDepotError::Limit);
+    assert!(matches!(error, RegistryDepotError::Limit(_)), "{error:?}");
+    assert!(error.to_string().contains("max_utf8_bytes"), "{error}");
     assert_eq!(
         peer.requests().len(),
         2,

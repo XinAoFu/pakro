@@ -275,7 +275,7 @@ pub(crate) fn publish_language_owned(
     ensure!(
         registration.schema == 1
             && registration.key == owner.spec.key().fingerprint()
-            && registration.lock == manifest.lock,
+            && registration.lock.inode == manifest.lock.inode,
         "language publication lock registration changed"
     );
     ensure!(

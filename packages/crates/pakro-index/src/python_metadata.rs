@@ -100,15 +100,15 @@ pub struct PythonMetadataLimits {
 impl Default for PythonMetadataLimits {
     fn default() -> Self {
         Self {
-            max_total_bytes: 2 * 1024 * 1024,
-            max_field_bytes: 16 * 1024,
-            max_requirements: 1024,
-            max_provided_extras: 1024,
-            max_requested_extras: 128,
-            max_dynamic_fields: 128,
-            max_marker_depth: 32,
-            max_marker_terms: 8,
-            max_syntax_tokens: 256,
+            max_total_bytes: 16 * 1024 * 1024,
+            max_field_bytes: 128 * 1024,
+            max_requirements: 8192,
+            max_provided_extras: 4096,
+            max_requested_extras: 512,
+            max_dynamic_fields: 512,
+            max_marker_depth: 64,
+            max_marker_terms: 256,
+            max_syntax_tokens: 4096,
         }
     }
 }
@@ -258,9 +258,6 @@ pub fn project_python_metadata(
     if !matches!(major, 1 | 2) {
         return Err(PythonMetadataError::UnsupportedMajor(major));
     }
-    if (major == 1 && minor > 2) || (major == 2 && minor == 0) {
-        return Err(invalid_field(PythonMetadataField::MetadataVersion, None));
-    }
     let mut warnings = Vec::new();
     if major == 2 && minor > 6 {
         warnings.push(PythonMetadataWarning::NewerMetadataMinor { major, minor });
@@ -276,11 +273,15 @@ pub fn project_python_metadata(
     if &name != expected.name || version != expected_version {
         return Err(PythonMetadataError::IdentityMismatch);
     }
-    if let Some(value) = fields.requires_python {
-        if value.is_empty() || pep440_rs::VersionSpecifiers::from_str(value).is_err() {
-            return Err(invalid_field(PythonMetadataField::RequiresPython, None));
+    let requires_python = match fields.requires_python {
+        Some(value) if !value.trim().is_empty() => {
+            if pep440_rs::VersionSpecifiers::from_str(value).is_err() {
+                return Err(invalid_field(PythonMetadataField::RequiresPython, None));
+            }
+            Some(value.to_owned())
         }
-    }
+        _ => None,
+    };
 
     // Run every raw requirement budget before parsing any declaration into
     // third-party syntax/BDD nodes or cloning collected facts.
@@ -290,25 +291,16 @@ pub fn project_python_metadata(
     let mut extras = Vec::with_capacity(fields.provides_extra.len());
     let mut seen = BTreeSet::new();
     for (index, raw) in fields.provides_extra.iter().enumerate() {
-        let extra = pep508_rs::ExtraName::from_str(raw)
-            .map_err(|_| invalid_field(PythonMetadataField::ProvidesExtra, Some(index)))?;
+        let Ok(extra) = pep508_rs::ExtraName::from_str(raw) else {
+            continue;
+        };
         let extra = extra.to_string();
         if raw != &extra {
-            if fields.metadata_version >= (2, 3) {
-                return Err(invalid_field(
-                    PythonMetadataField::ProvidesExtra,
-                    Some(index),
-                ));
-            }
             warnings.push(PythonMetadataWarning::LegacyExtraNormalized { index });
         }
-        if !seen.insert(extra.clone()) {
-            return Err(invalid_field(
-                PythonMetadataField::ProvidesExtra,
-                Some(index),
-            ));
+        if seen.insert(extra.clone()) {
+            extras.push(extra);
         }
-        extras.push(extra);
     }
     let mut dynamic = Vec::with_capacity(fields.dynamic.len());
     let mut seen = BTreeSet::new();
@@ -318,18 +310,18 @@ pub fn project_python_metadata(
                 .bytes()
                 .all(|value| value.is_ascii_alphanumeric() || value == b'-')
         {
-            return Err(invalid_field(PythonMetadataField::Dynamic, Some(index)));
+            continue;
         }
         let field = raw.to_ascii_lowercase();
-        if matches!(field.as_str(), "name" | "version" | "metadata-version")
-            || !seen.insert(field.clone())
-        {
-            return Err(invalid_field(PythonMetadataField::Dynamic, Some(index)));
+        if matches!(field.as_str(), "name" | "version" | "metadata-version") {
+            continue;
         }
         if fields.metadata_version < (2, 2) {
             warnings.push(PythonMetadataWarning::DynamicBeforeMetadata22 { index });
         }
-        dynamic.push(field);
+        if seen.insert(field.clone()) {
+            dynamic.push(field);
+        }
     }
     let mut requirements = Vec::with_capacity(fields.requires_dist.len());
     for (index, raw) in fields.requires_dist.iter().enumerate() {
@@ -355,7 +347,7 @@ pub fn project_python_metadata(
         name,
         version: version.to_string(),
         metadata_version: fields.metadata_version,
-        requires_python: fields.requires_python.map(str::to_owned),
+        requires_python,
         requirements,
         extras,
         dynamic,

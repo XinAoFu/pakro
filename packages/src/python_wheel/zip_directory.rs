@@ -1,6 +1,5 @@
 //! Lightweight ZIP directory listing backed directly by `zip::ZipArchive`.
 
-use std::collections::BTreeSet;
 use std::io::{self, Read, Seek, SeekFrom};
 
 use eyre::{Result, ensure, eyre};
@@ -9,6 +8,7 @@ use super::WheelLimits;
 use super::usage::InspectionUsage;
 
 pub(crate) struct CentralMember {
+    pub zip_index: usize,
     pub archive_path: String,
     pub canonical_path: String,
     pub is_dir: bool,
@@ -60,8 +60,8 @@ pub(crate) fn preflight<R: Read + Seek>(
     let mut archive = zip::ZipArchive::new(&mut *input)
         .map_err(|e| eyre!("ZIP archive cannot be opened: {e}"))?;
     let count = archive.len();
-    let mut entries = Vec::with_capacity(count);
-    let mut seen = BTreeSet::new();
+    let mut entries: Vec<CentralMember> = Vec::with_capacity(count);
+    let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut usage = InspectionUsage {
         archive_bytes: length,
         members: count as u64,
@@ -77,21 +77,27 @@ pub(crate) fn preflight<R: Read + Seek>(
             .to_owned();
         let canonical_path = normalize_path(&archive_path, "ZIP path")?;
         let is_dir = member.is_dir();
-        ensure!(seen.insert(canonical_path.clone()), "ZIP duplicate member path");
         let size = member.size();
         usage.member_bytes = usage.member_bytes.max(size);
         total_size = total_size.saturating_add(size);
         usage.total_uncompressed = total_size;
-        entries.push(CentralMember {
+        let entry = CentralMember {
+            zip_index: index,
             archive_path,
-            canonical_path,
+            canonical_path: canonical_path.clone(),
             is_dir,
             size,
             compressed_size: member.compressed_size(),
             header_start: member.header_start(),
             central_start: member.central_header_start(),
             data_start: member.data_start().unwrap_or(0),
-        });
+        };
+        if let Some(&existing) = seen.get(&canonical_path) {
+            entries[existing] = entry;
+        } else {
+            seen.insert(canonical_path, entries.len());
+            entries.push(entry);
+        }
     }
     Ok(DirectoryInventory {
         entries,

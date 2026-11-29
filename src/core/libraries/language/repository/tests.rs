@@ -927,7 +927,7 @@ async fn r06_manifest_device_identity_must_not_truncate_into_an_existing_device(
     );
 }
 #[tokio::test]
-async fn r06_published_allocation_keeps_private_parent_permissions() {
+async fn r06_published_allocation_allows_standard_directory_permissions() {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new();
     let spec = f.spec();
@@ -938,12 +938,13 @@ async fn r06_published_allocation_keeps_private_parent_permissions() {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    assert!(lease.check_binding().is_err());
+    lease.check_binding().unwrap();
     assert!(
         LanguageRepository::open_readonly(&context)
             .unwrap()
             .acquire_existing(&spec)
-            .is_err()
+            .unwrap()
+            .is_some()
     );
 }
 

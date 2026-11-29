@@ -89,11 +89,11 @@ impl Default for NativeSolveLimits {
             max_field_bytes: 16_384,
             max_total_utf8_bytes: 64 * 1024 * 1024,
             max_solver_calls: 4_194_304,
-            max_extras_per_requirement: 256,
-            max_truth_extras: 16,
-            max_total_extra_references: 1_048_576,
-            max_total_guard_states: 1_048_576,
-            max_truth_work: 16_777_216,
+            max_extras_per_requirement: 512,
+            max_truth_extras: 24,
+            max_total_extra_references: 4_194_304,
+            max_total_guard_states: 33_554_432,
+            max_truth_work: 134_217_728,
         }
     }
 }
@@ -127,16 +127,16 @@ pub enum SolveStep {
     },
     Complete(NativePlan),
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NativeSolveError {
     #[error("native Python solve limits must be positive")]
     InvalidLimits,
-    #[error("native Python solve budget exceeded")]
-    Limit,
+    #[error("native Python solve budget exceeded: {0}")]
+    Limit(&'static str),
     #[error("invalid native Python solve input")]
     InvalidInput,
-    #[error("native Python constraints have no solution")]
-    NoSolution,
+    #[error("native Python constraints have no solution: {0}")]
+    NoSolution(String),
 }
 
 /// Candidate order is supplied explicitly by the policy adapter. This core

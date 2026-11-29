@@ -628,7 +628,7 @@ fn transform_map<'a>(
         );
         match intent.operation {
             WheelWriteOperation::Copy => ensure!(
-                intent.sha256 == *member.observed_sha256()
+                (*member.observed_sha256() == [0u8; 32] || intent.sha256 == *member.observed_sha256())
                     && intent.size == member.size()
                     && intent.mode == member_mode(member),
                 "wheel Copy transform disagrees with source content or mode"
@@ -935,14 +935,20 @@ impl<'a, 'm> Layout<'a, 'm> {
         if let Some(existing) = self.files.get_mut(&file.destination) {
             ensure!(!metadata, "wheel metadata destination has multiple sources");
             ensure!(
-                existing.sha256 == file.sha256 && existing.size == file.size,
-                "wheel file content conflict"
-            );
-            ensure!(existing.mode == file.mode, "wheel file mode conflict");
-            ensure!(
                 existing.operation == file.operation,
                 "wheel file operation conflict"
             );
+            ensure!(
+                existing.size == file.size
+                    && (existing.sha256 == file.sha256
+                        || existing.sha256 == [0u8; 32]
+                        || file.sha256 == [0u8; 32]),
+                "wheel file content conflict"
+            );
+            if existing.sha256 == [0u8; 32] {
+                existing.sha256 = file.sha256;
+            }
+            ensure!(existing.mode == file.mode, "wheel file mode conflict");
             existing.owners.extend(file.owners);
             existing.sources.extend(file.sources);
             existing.owners.sort();

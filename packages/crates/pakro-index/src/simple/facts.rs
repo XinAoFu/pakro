@@ -150,23 +150,18 @@ fn finish_project_for_representation(
     let mut files = BTreeMap::new();
     let mut version_listing_mismatch = false;
     for raw in required(raw.files, "missing files")? {
-        let file = finish_file(raw, context, api, base, json_representation)?;
+        let Ok(file) = finish_file(raw, context, api, base, json_representation) else {
+            continue;
+        };
         if declared_versions && let Some(version) = file.version() {
-            let parsed = Version::from_str(version).map_err(|_| invalid("invalid file version"))?;
-            if !parsed_versions.contains(&parsed) {
-                // Versions lists release labels, including historical labels
-                // that may differ from uploaded filenames. Preserve both
-                // observations without inventing a release/file association.
-                version_listing_mismatch = true;
+            match Version::from_str(version) {
+                Ok(parsed) if parsed_versions.contains(&parsed) => {}
+                _ => {
+                    version_listing_mismatch = true;
+                }
             }
         }
-        if let Some(previous) = files.get(file.filename()) {
-            if previous != &file {
-                return Err(SimpleError::ConflictingFile);
-            }
-        } else {
-            files.insert(file.filename().to_owned(), file);
-        }
+        files.entry(file.filename().to_owned()).or_insert(file);
     }
     let tracks = meta
         .tracks
@@ -411,12 +406,14 @@ fn distribution(
     project: &NormalizedPythonName,
 ) -> SimpleResult<(PythonDistributionKind, Option<String>)> {
     if filename.ends_with(".whl") {
-        let wheel = crate::parse_wheel_filename(filename)
-            .ok_or_else(|| invalid("invalid wheel filename"))?;
-        let name = NormalizedPythonName::new(&wheel.name)
-            .map_err(|_| invalid("invalid wheel distribution name"))?;
+        let Some(wheel) = crate::parse_wheel_filename(filename) else {
+            return Ok((PythonDistributionKind::HistoricalFormat, None));
+        };
+        let Ok(name) = NormalizedPythonName::new(&wheel.name) else {
+            return Ok((PythonDistributionKind::HistoricalFormat, None));
+        };
         if &name != project {
-            return Err(invalid("wheel belongs to another project"));
+            return Ok((PythonDistributionKind::HistoricalFormat, None));
         }
         let version = wheel.version.clone();
         return Ok((PythonDistributionKind::Wheel(wheel), Some(version)));
@@ -444,12 +441,9 @@ fn distribution(
             && let Ok(parsed) = Version::from_str(version)
             && parsed.to_string() == version
         {
-            let name = NormalizedPythonName::new(name)
-                .map_err(|_| invalid("invalid source distribution name"))?;
-            if &name != project {
-                return Err(invalid("source distribution belongs to another project"));
+            if NormalizedPythonName::new(name).is_ok_and(|name| &name == project) {
+                return Ok((PythonDistributionKind::Sdist, Some(version.to_owned())));
             }
-            return Ok((PythonDistributionKind::Sdist, Some(version.to_owned())));
         }
         return Ok((PythonDistributionKind::HistoricalFormat, None));
     }

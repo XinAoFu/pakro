@@ -24,7 +24,7 @@ pub async fn list_versions(name: &str, source: &str, channel: Option<&str>) -> R
             let sources = super::python::public_sources()?;
             let registry = &sources.registries[0];
             let client = pakro_index::simple::SimpleIndexClient::new(
-                scratch.path(),
+                scratch.path().join("simple"),
                 super::python::shared_registry_http_config(&settings),
             )?;
             let scope = pakro_index::python_source::AuthScopeKey::from_local_revision([0; 32]);

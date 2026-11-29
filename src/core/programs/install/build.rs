@@ -135,7 +135,7 @@ impl BuildBudget {
         self.bytes = self
             .bytes
             .checked_add(bytes)
-            .filter(|n| *n <= 4 * 1024 * 1024 * 1024)
+            .filter(|n| *n <= 64 * 1024 * 1024 * 1024)
             .context("cumulative source-build artifact budget exceeded")?;
         self.utf8 = self
             .utf8
@@ -188,7 +188,7 @@ impl BuildBudget {
         self.copied_bytes = self
             .copied_bytes
             .checked_add(bytes)
-            .filter(|n| *n <= 4_u64 * 1024 * 1024 * 1024)
+            .filter(|n| *n <= 64_u64 * 1024 * 1024 * 1024)
             .context("cumulative sealed source-build copy budget exceeded")?;
         Ok(())
     }

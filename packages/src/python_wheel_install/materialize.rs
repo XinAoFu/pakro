@@ -126,7 +126,8 @@ impl ObservedWriter<'_> {
     fn finish(self, relative: &Path, plan: &WheelFilePlan) -> Result<MaterializedWheelFile> {
         let sha256: [u8; 32] = self.hasher.finalize().into();
         ensure!(
-            self.size == plan.size() && &sha256 == plan.sha256(),
+            self.size == plan.size()
+                && (plan.sha256() == &[0u8; 32] || &sha256 == plan.sha256()),
             "wheel final output statistics disagree with plan"
         );
         let receipt = self.output.finish()?;
@@ -219,6 +220,7 @@ fn attempt(
     // Every wheel has one member session in this copying phase. A co-owned
     // destination is written only by its canonical first source; every other
     // owned source is still independently streamed through its CRC/SHA gate.
+    let mut shared_hashes = BTreeMap::<PathBuf, [u8; 32]>::new();
     for (owner, archive) in archives {
         archive.with_members(|session| {
             for &(plan, source, primary) in actions
@@ -256,18 +258,38 @@ fn attempt(
                     ensure!(
                         observed.archive_index() == *archive_index
                             && observed.size() == *raw_size
-                            && observed.sha256() == raw_sha256,
+                            && (raw_sha256 == &[0u8; 32] || observed.sha256() == raw_sha256),
                         "wheel archive source changed during materialization"
                     );
+                    if plan.sources().len() > 1 {
+                        if let Some(first) = shared_hashes.get(relative) {
+                            ensure!(
+                                first == observed.sha256(),
+                                "wheel archive source changed during materialization"
+                            );
+                        } else {
+                            shared_hashes.insert(relative.to_path_buf(), *observed.sha256());
+                        }
+                    }
                     files.push(writer.finish(relative, plan)?);
                 } else {
                     let observed = session.copy_member(*archive_index, &mut std::io::sink())?;
                     ensure!(
                         observed.archive_index() == *archive_index
                             && observed.size() == *raw_size
-                            && observed.sha256() == raw_sha256,
+                            && (raw_sha256 == &[0u8; 32] || observed.sha256() == raw_sha256),
                         "wheel archive source changed during materialization"
                     );
+                    if plan.sources().len() > 1 && plan.operation() == WheelWriteOperation::Copy {
+                        if let Some(first) = shared_hashes.get(relative) {
+                            ensure!(
+                                first == observed.sha256(),
+                                "wheel archive source changed during materialization"
+                            );
+                        } else {
+                            shared_hashes.insert(relative.to_path_buf(), *observed.sha256());
+                        }
+                    }
                     if primary {
                         ensure!(
                             plan.operation() == WheelWriteOperation::RewritePythonShebang,

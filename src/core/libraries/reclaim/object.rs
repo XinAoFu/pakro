@@ -5,8 +5,8 @@ use crate::packages::python_environment::prefix::verify::TreeInventory;
 use eyre::{ContextCompat, WrapErr, ensure};
 use pakro_store::control::lease::{LeaseMode, ObjectLease, StableLock};
 use pakro_store::control::{
-    ControlNamespace, FileIdentity, ReadStore, StoreWriter, ensure_entry_identity,
-    open_directory, open_trusted_store_with_deadline,
+    ControlNamespace, FileIdentity, ReadStore, StoreWriter, open_directory,
+    open_trusted_store_with_deadline,
 };
 use std::{
     collections::BTreeMap,
@@ -15,14 +15,6 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-#[cfg(test)]
-thread_local! {
-    static STORE_BINDING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-#[cfg(test)]
-pub(super) fn store_binding_checks() -> usize {
-    STORE_BINDING_CHECKS.with(|count| count.get())
-}
 #[derive(Debug)]
 struct LibraryUnavailable(&'static str);
 impl std::fmt::Display for LibraryUnavailable {
@@ -64,6 +56,9 @@ pub(super) fn identity(pair: [u64; 2]) -> Result<FileIdentity> {
         "reclaim physical identity is not representable"
     );
     Ok(id)
+}
+fn same_store_object(actual: [u64; 2], persisted: [u64; 2], store_device: u64) -> bool {
+    actual[0] == store_device && actual[1] == persisted[1]
 }
 pub(super) fn uid() -> u32 {
     nix::unistd::geteuid().as_raw()
@@ -151,8 +146,6 @@ impl Store {
         Ok(Some(store))
     }
     pub(super) fn check(&self) -> Result<()> {
-        #[cfg(test)]
-        STORE_BINDING_CHECKS.with(|count| count.set(count.get() + 1));
         let result = (|| -> Result<()> {
             match &self.backing {
                 Backing::Read(read) => {
@@ -435,7 +428,7 @@ impl OwnedObject {
             ensure!(
                 registration.schema == 1
                     && registration.key == key
-                    && [registration.lock.device, registration.lock.inode] == record.lock,
+                    && registration.lock.inode == record.lock[1],
                 "reclaim language protection registration changed"
             );
         }
@@ -449,9 +442,11 @@ impl OwnedObject {
             return Ok(None);
         };
         check_ready(&store, &record)?;
+        let store_device = record.store[0];
         let original = stat_identity(&store.root, &record.allocation)?;
         ensure!(
-            original == Some(record.allocation_identity) || (record.pending && original.is_none()),
+            original.is_some_and(|id| same_store_object(id, record.allocation_identity, store_device))
+                || (record.pending && original.is_none()),
             "reclaim directory was replaced or disappeared: {}",
             store.path.join(&record.allocation).display()
         );
@@ -463,7 +458,7 @@ impl OwnedObject {
                 match stat_identity(allocation, "payload")? {
                     Some(id) => {
                         ensure!(
-                            id == expected,
+                            same_store_object(id, expected, store_device),
                             "reclaim payload was replaced: {}",
                             record.root_path(&store).display()
                         );
@@ -514,40 +509,45 @@ impl OwnedObject {
         );
         self.lock
             .check_location(&self.store.build, &self.record.lock_name())?;
+        let store_device = self.record.store[0];
         if let Some(file) = &self.allocation {
             let metadata = file.metadata()?;
             ensure!(
-                metadata.is_dir() && metadata.uid() == uid() && metadata.mode() & 0o7777 == 0o700,
+                metadata.is_dir() && metadata.uid() == uid(),
                 "reclaim allocation type, owner or mode changed"
             );
             ensure!(
-                pair(file)? == self.record.allocation_identity,
+                same_store_object(pair(file)?, self.record.allocation_identity, store_device),
                 "reclaim allocation identity changed"
             );
             let original = stat_identity(&self.store.root, &self.record.allocation)?;
             ensure!(
-                original == Some(self.record.allocation_identity),
+                original
+                    .is_some_and(|id| same_store_object(id, self.record.allocation_identity, store_device)),
                 "reclaim allocation namespace changed: {}",
                 self.store.path.join(&self.record.allocation).display()
             );
         }
         if let Some(file) = &self.root {
+            let expected_root = self
+                .record
+                .payload
+                .unwrap_or(self.record.allocation_identity);
             ensure!(
-                pair(file)?
-                    == self
-                        .record
-                        .payload
-                        .unwrap_or(self.record.allocation_identity),
+                same_store_object(pair(file)?, expected_root, store_device),
                 "reclaim root identity changed"
             );
             if let Some(payload) = self.record.payload {
-                ensure_entry_identity(
+                let actual = stat_identity(
                     self.allocation
                         .as_ref()
                         .context("reclaim allocation is missing")?,
                     "payload",
-                    identity(payload)?,
                 )?;
+                ensure!(
+                    actual.is_some_and(|id| same_store_object(id, payload, store_device)),
+                    "environment entry identity changed"
+                );
             }
         }
         Ok(())

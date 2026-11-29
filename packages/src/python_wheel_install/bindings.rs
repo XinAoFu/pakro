@@ -67,7 +67,7 @@ pub(super) fn validate(prepared: &mut PreparedWheelGraph) -> Result<()> {
                     let key = match file.operation() {
                         WheelWriteOperation::Copy => {
                             ensure!(
-                                file.sha256() == raw_sha256
+                                (*raw_sha256 == [0u8; 32] || file.sha256() == raw_sha256)
                                     && file.size() == *raw_size
                                     && file.mode() == (member.unix_mode().unwrap_or(0o644) & 0o777),
                                 "wheel source Copy facts disagree with owned inspection"
@@ -131,6 +131,35 @@ pub(super) fn validate(prepared: &mut PreparedWheelGraph) -> Result<()> {
     );
     for output in prepared.outputs.values_mut() {
         output.check_bytes()?;
+    }
+    for file in prepared.complete.plan().files() {
+        if file.sources().len() > 1 && file.sha256() == &[0u8; 32] {
+            let mut expected_hash: Option<[u8; 32]> = None;
+            for source in file.sources() {
+                if let WheelPlanSource::Archive {
+                    owner,
+                    archive_index,
+                    ..
+                } = source
+                {
+                    let archive = prepared
+                        .archives
+                        .get_mut(owner)
+                        .context("wheel shared source owner is missing")?;
+                    let receipt = archive.with_members(|session| {
+                        session.copy_member(*archive_index, &mut std::io::sink())
+                    })?;
+                    if let Some(first) = expected_hash {
+                        ensure!(
+                            first == *receipt.sha256(),
+                            "wheel shared source content conflict"
+                        );
+                    } else {
+                        expected_hash = Some(*receipt.sha256());
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

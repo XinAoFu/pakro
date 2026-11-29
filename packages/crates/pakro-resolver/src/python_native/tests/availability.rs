@@ -55,11 +55,9 @@ fn all_rejected_candidates_are_no_solution_without_requesting_their_children() {
     reject(&mut depot, 2);
     let outcomes =
         requests().map(|request| solve_step(&[request], &depot, NativeSolveLimits::default()));
-    assert_eq!(
-        outcomes,
-        [
-            Err(NativeSolveError::NoSolution),
-            Err(NativeSolveError::NoSolution)
-        ]
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, Err(NativeSolveError::NoSolution(_))))
     );
 }

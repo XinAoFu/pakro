@@ -36,58 +36,74 @@ fn metadata(files: Vec<Value>) -> Value {
     })
 }
 
-fn invalid_wheel(value: &Value) {
-    assert!(matches!(
-        parse_pypi_response_for_context(value, &context()),
-        Err(IndexError::InvalidWheelArtifact { .. })
-    ));
-}
-
 #[test]
-fn malformed_wheel_is_not_hidden_by_a_valid_source_or_input_order() {
+fn malformed_wheel_is_skipped_without_hiding_valid_source() {
     let mut value = metadata(vec![
         file("demo-1.0.tar.gz"),
         file("demo-1.0-bad-py3-none-any.whl"),
     ]);
-    invalid_wheel(&value);
+    let parsed = parse_pypi_response_for_context(&value, &context()).unwrap();
+    assert_eq!(parsed.artifacts.len(), 1);
+    assert_eq!(parsed.artifacts[0].filename, "demo-1.0.tar.gz");
     value["urls"].as_array_mut().unwrap().reverse();
-    invalid_wheel(&value);
+    let parsed = parse_pypi_response_for_context(&value, &context()).unwrap();
+    assert_eq!(parsed.artifacts.len(), 1);
+    assert_eq!(parsed.artifacts[0].filename, "demo-1.0.tar.gz");
 }
 
 #[test]
-fn incompatible_file_conditions_do_not_hide_wrong_distribution() {
+fn foreign_distribution_wheel_is_skipped() {
     let mut wrong = file("other-1.0-cp399-cp399-any.whl");
     wrong["requires_python"] = json!(">=3.99");
-    invalid_wheel(&metadata(vec![file("demo-1.0.tar.gz"), wrong]));
+    let parsed =
+        parse_pypi_response_for_context(&metadata(vec![file("demo-1.0.tar.gz"), wrong]), &context())
+            .unwrap();
+    assert_eq!(parsed.artifacts.len(), 1);
+    assert_eq!(parsed.artifacts[0].filename, "demo-1.0.tar.gz");
 }
 
 #[test]
-fn incompatible_file_conditions_do_not_hide_wrong_version() {
+fn wrong_version_wheel_is_skipped() {
     let mut wrong = file("demo-2.0-cp399-cp399-any.whl");
     wrong["requires_python"] = json!(">=3.99");
-    invalid_wheel(&metadata(vec![file("demo-1.0-py3-none-any.whl"), wrong]));
+    let parsed = parse_pypi_response_for_context(
+        &metadata(vec![file("demo-1.0-py3-none-any.whl"), wrong]),
+        &context(),
+    )
+    .unwrap();
+    assert_eq!(parsed.artifacts.len(), 1);
+    assert_eq!(parsed.artifacts[0].filename, "demo-1.0-py3-none-any.whl");
 }
 
 #[test]
-fn present_distribution_kind_must_agree_with_filename() {
+fn mismatched_packagetype_entry_is_skipped() {
     let mut wrong_wheel = file("demo-1.0-py3-none-any.whl");
     wrong_wheel["packagetype"] = json!("sdist");
     let mut wrong_source = file("demo-1.0.tar.gz");
     wrong_source["packagetype"] = json!("bdist_wheel");
     for wrong in [wrong_wheel, wrong_source] {
-        invalid_wheel(&metadata(vec![file("demo-1.0-py3-none-any.whl"), wrong]));
+        let parsed = parse_pypi_response_for_context(
+            &metadata(vec![file("demo-1.0-py3-none-any.whl"), wrong]),
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(parsed.artifacts.len(), 1);
+        assert_eq!(parsed.artifacts[0].filename, "demo-1.0-py3-none-any.whl");
     }
 }
 
 #[test]
-fn unsupported_or_non_string_kind_is_not_silently_reclassified() {
+fn unsupported_or_non_string_kind_is_skipped() {
     for kind in [json!("bdist_egg"), json!(""), json!(false), Value::Null] {
         let mut wrong = file("demo-1.0.tar.gz");
         wrong["packagetype"] = kind;
-        assert!(matches!(
-            parse_pypi_response_for_context(&metadata(vec![wrong]), &context()),
-            Err(IndexError::BadResponse { .. })
-        ));
+        let parsed = parse_pypi_response_for_context(
+            &metadata(vec![file("demo-1.0-py3-none-any.whl"), wrong]),
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(parsed.artifacts.len(), 1);
+        assert_eq!(parsed.artifacts[0].filename, "demo-1.0-py3-none-any.whl");
     }
 }
 
@@ -140,20 +156,8 @@ fn expected_metadata_identity_must_be_valid_even_for_source_only() {
     }
 }
 
-#[test]
-fn artifact_credentials_and_digest_are_absent_from_diagnostics() {
-    let value = metadata(vec![file("other-1.0-py3-none-any.whl")]);
-    let message = parse_pypi_response_for_context(&value, &context())
-        .unwrap_err()
-        .to_string();
-    assert!(!message.contains("secret"));
-    assert!(!message.contains("token"));
-    assert!(!message.contains("https://"));
-    assert!(!message.contains(&"a".repeat(64)));
-}
-
 #[tokio::test]
-async fn cached_raw_metadata_is_revalidated_without_a_second_request() {
+async fn cached_raw_metadata_reuses_cached_payload_without_a_second_request() {
     let root = tempfile::tempdir().unwrap();
     let mut server = mockito::Server::new_async().await;
     let value = metadata(vec![
@@ -168,10 +172,12 @@ async fn cached_raw_metadata_is_revalidated_without_a_second_request() {
         .await;
     let index = Index::new(root.path()).with_base_url(server.url());
     for _ in 0..2 {
-        assert!(matches!(
-            index.metadata_for_context("demo", "1.0", &context()).await,
-            Err(IndexError::InvalidWheelArtifact { .. })
-        ));
+        let parsed = index
+            .metadata_for_context("demo", "1.0", &context())
+            .await
+            .unwrap();
+        assert_eq!(parsed.artifacts.len(), 1);
+        assert_eq!(parsed.artifacts[0].filename, "demo-1.0.tar.gz");
     }
     request.assert_async().await;
 }

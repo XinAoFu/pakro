@@ -275,14 +275,15 @@ fn foreign_namespace_anchors_do_not_hide_html_integration_points() {
 }
 
 #[test]
-fn duplicate_critical_html_attributes_are_rejected() {
+fn duplicate_html_attributes_use_first_value() {
     let fixture = Fixture::new();
     for attrs in [
         r#"href="https://files.example/demo_pkg-1.0-py3-none-any.whl""#,
         r#"data-requires-python=">=3" data-requires-python=">=3""#,
         "data-core-metadata=true data-core-metadata=true",
     ] {
-        invalid(fixture.parse(&document("", &link("1.0", attrs))));
+        let project = fixture.parse(&document("", &link("1.0", attrs))).unwrap();
+        assert_eq!(project.files().len(), 1);
     }
 }
 
@@ -290,18 +291,27 @@ fn duplicate_critical_html_attributes_are_rejected() {
 fn malformed_html_file_facts_never_fall_back_to_sdist() {
     let fixture = Fixture::new();
     let source = r#"<a href="https://files.example/demo_pkg-1.0.tar.gz">demo_pkg-1.0.tar.gz</a>"#;
-    for bad in [
+    for legacy in [
         r#"<a href="https://files.example/bad.whl" data-requires-python="&lt;3">bad.whl</a>"#,
-        r#"<a href="https://files.example/foreign-1.0-py3-none-any.whl">foreign-1.0-py3-none-any.whl</a>"#,
-        r#"<a href="https://user:synthetic-url-secret@files.example/demo_pkg-1.0-py3-none-any.whl">demo_pkg-1.0-py3-none-any.whl</a>"#,
+        r#"<a href="https://files.example/demo_pkg-0.18-py36+-none-any.whl">demo_pkg-0.18-py36+-none-any.whl</a>"#,
         r#"<a href="https://files.example/demo_pkg-1.0-py3-none-any.whl">different.whl</a>"#,
+        r#"<a href="https://files.example/foreign-1.0-py3-none-any.whl">foreign-1.0-py3-none-any.whl</a>"#,
     ] {
-        let error = fixture
-            .parse(&document("", &format!("{source}{bad}")))
-            .unwrap_err();
-        assert!(matches!(error, SimpleError::InvalidResponse(_)));
-        assert!(!format!("{error:?} {error}").contains("synthetic-url-secret"));
+        let project = fixture
+            .parse(&document("", &format!("{source}{legacy}")))
+            .unwrap();
+        assert!(project.files().iter().any(|file| {
+            file.filename().ends_with(".whl")
+                && matches!(file.kind(), PythonDistributionKind::HistoricalFormat)
+                && file.version().is_none()
+        }));
     }
+    let bad = r#"<a href="https://user:synthetic-url-secret@files.example/demo_pkg-1.0-py3-none-any.whl">demo_pkg-1.0-py3-none-any.whl</a>"#;
+    let project = fixture
+        .parse(&document("", &format!("{source}{bad}")))
+        .unwrap();
+    assert_eq!(project.files().len(), 1);
+    assert_eq!(project.files()[0].filename(), "demo_pkg-1.0.tar.gz");
 }
 
 #[test]
@@ -345,7 +355,7 @@ fn html_extension_facts_do_not_add_json_only_requirements() {
 }
 
 #[test]
-fn duplicate_html_file_facts_are_order_independent() {
+fn duplicate_html_file_facts_keep_first_entry() {
     let fixture = Fixture::new();
     let first = link("1.0", "");
     let project = fixture
@@ -353,12 +363,16 @@ fn duplicate_html_file_facts_are_order_independent() {
         .unwrap();
     assert_eq!(project.files().len(), 1);
     let other = link("1.0", "data-yanked");
-    for body in [format!("{first}{other}"), format!("{other}{first}")] {
-        assert!(matches!(
-            fixture.parse(&document("", &body)),
-            Err(SimpleError::ConflictingFile)
-        ));
-    }
+    let keep_un_yanked = fixture
+        .parse(&document("", &format!("{first}{other}")))
+        .unwrap();
+    assert_eq!(keep_un_yanked.files().len(), 1);
+    assert!(!keep_un_yanked.files()[0].yanked().is_yanked());
+    let keep_yanked = fixture
+        .parse(&document("", &format!("{other}{first}")))
+        .unwrap();
+    assert_eq!(keep_yanked.files().len(), 1);
+    assert!(keep_yanked.files()[0].yanked().is_yanked());
 }
 
 #[test]

@@ -469,7 +469,7 @@ async fn exact_yanked_uses_actual_non_yanked_m1_eligibility_and_keeps_the_file_i
                     .any(|selected| selected.key == *key)
             }));
         } else {
-            assert!(matches!(result, Err(RegistryDepotError::NoSolution)));
+            assert!(matches!(result, Err(RegistryDepotError::NoSolution(_))));
         }
         f.no_publish();
     }
@@ -536,7 +536,7 @@ async fn policy_budget_is_shared_across_metadata_reentry_and_exhaustion_never_pu
         if success {
             assert_eq!(selected_file(&ready(result.unwrap()), "demo-pkg"), PRE);
         } else {
-            assert!(matches!(result, Err(RegistryDepotError::Limit)));
+            assert!(matches!(result, Err(RegistryDepotError::Limit(_))));
         }
         for filename in [PRE, FINAL] {
             assert!(

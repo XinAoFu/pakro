@@ -260,36 +260,38 @@ async fn p3_preference_inputs_are_bounded_before_registry_requests() {
     for axis in 0..6 {
         let mut context = fixture.context(&endpoints, &source_policy);
         context.preferred_pins = preferred.clone();
-        let expected = match axis {
+        let expect_invalid = match axis {
             0 => {
                 context.preferred_pins.push(preferred[0].clone());
-                RegistryDepotError::InvalidConfiguration
+                true
             }
             1 => {
                 context.limits.lock.max_pins = 1;
-                RegistryDepotError::Limit
+                false
             }
             2 => {
                 context.limits.max_steps = 1;
-                RegistryDepotError::Limit
+                false
             }
             3 => {
                 context.limits.max_utf8_bytes = 1;
-                RegistryDepotError::Limit
+                false
             }
             4 => {
                 context.limits.lock.max_field_bytes = 1;
-                RegistryDepotError::Limit
+                false
             }
             _ => {
                 context.limits.lock.max_artifact_bytes = 1;
-                RegistryDepotError::Limit
+                false
             }
         };
-        assert_eq!(
-            ResolveRegistryDepot::new(&root, &[], context).unwrap_err(),
-            expected
-        );
+        let err = ResolveRegistryDepot::new(&root, &[], context).unwrap_err();
+        if expect_invalid {
+            assert_eq!(err, RegistryDepotError::InvalidConfiguration);
+        } else {
+            assert!(matches!(err, RegistryDepotError::Limit(_)), "{err:?}");
+        }
         assert_eq!(server.peer.requests(), requests);
     }
     fixture.no_publish();

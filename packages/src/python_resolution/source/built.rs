@@ -87,9 +87,11 @@ impl<'root> PublishedRegistryWheel<'root> {
         let pin = source.pin();
         let expected = root
             .source_build(pin.id())
-            .ok_or(RegistryDepotError::Build)?
+            .ok_or_else(|| RegistryDepotError::Build("missing source build record".into()))?
             .clone();
-        expected.validate().map_err(|_| RegistryDepotError::Build)?;
+        expected
+            .validate()
+            .map_err(|e| RegistryDepotError::Build(format!("invalid source build record: {e}")))?;
         let model = root.model().ok_or(RegistryDepotError::IdentityMismatch)?;
         if target.fingerprint() != language.target().fingerprint()
             || !model.graphs().iter().any(|graph| {
@@ -126,7 +128,7 @@ impl<'root> PublishedRegistryWheel<'root> {
         }
         let metadata = package
             .read_wheel_metadata(wheel_limits.max_metadata_bytes)
-            .map_err(|_| RegistryDepotError::Build)?;
+            .map_err(|e| RegistryDepotError::Build(format!("read built wheel metadata: {e}")))?;
         if <[u8; 32]>::from(Sha256::digest(&metadata)) != expected.metadata_sha256 {
             return Err(RegistryDepotError::IdentityMismatch);
         }
@@ -136,14 +138,14 @@ impl<'root> PublishedRegistryWheel<'root> {
             pin.file().version(),
             wheel_limits,
         )
-        .map_err(|_| RegistryDepotError::Build)?;
+        .map_err(|e| RegistryDepotError::Build(format!("parse built wheel metadata: {e}")))?;
         let facts = super::super::wheel_metadata::project_core_metadata(
             &metadata,
             pin.file().project(),
             pin.file().version(),
             metadata_limits,
         )
-        .map_err(|_| RegistryDepotError::Build)?;
+        .map_err(|e| RegistryDepotError::Build(format!("project built wheel metadata: {e}")))?;
         let output_digest = expected
             .output_digest
             .parse()
@@ -231,7 +233,9 @@ impl<'root> BuiltRegistryWheel<'root> {
         metadata_limits: PythonMetadataLimits,
     ) -> RegistryDepotResult<Self> {
         source.recheck().map_err(|_| RegistryDepotError::Revoked)?;
-        record.validate().map_err(|_| RegistryDepotError::Build)?;
+        record
+            .validate()
+            .map_err(|e| RegistryDepotError::Build(format!("invalid source build record: {e}")))?;
         let pin = source.pin();
         let metadata: [u8; 32] = Sha256::digest(archive.manifest().core_metadata().raw()).into();
         if record.source_digest != pin.digest().to_string()
@@ -248,7 +252,7 @@ impl<'root> BuiltRegistryWheel<'root> {
             pin.file().version(),
             metadata_limits,
         )
-        .map_err(|_| RegistryDepotError::Build)?;
+        .map_err(|e| RegistryDepotError::Build(format!("project built manifest metadata: {e}")))?;
         Ok(Self {
             source: BuildOwner::Locked(source),
             archive,
@@ -321,7 +325,12 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             .retained_bytes
             .checked_add(output_size)
             .filter(|n| *n <= self.depot.context.limits.max_retained_bytes)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_retained_bytes ({} + {output_size} > {})",
+                    self.depot.retained_bytes, self.depot.context.limits.max_retained_bytes
+                ))
+            })?;
         self.depot.charge_metadata(&owner)?;
         self.depot.insert_metadata(self.candidate, owner)?;
         self.depot.solve().await
@@ -348,12 +357,14 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
         }
         let (archive, record) = completed
             .into_parts()
-            .map_err(|_| RegistryDepotError::Build)?;
+            .map_err(|e| RegistryDepotError::Build(format!("unpack completed build: {e}")))?;
         self.depot.check_live()?;
         archive
             .check_limits(self.depot.context.limits.wheel)
-            .map_err(|_| RegistryDepotError::Build)?;
-        record.validate().map_err(|_| RegistryDepotError::Build)?;
+            .map_err(|e| RegistryDepotError::Build(format!("built wheel limits: {e}")))?;
+        record
+            .validate()
+            .map_err(|e| RegistryDepotError::Build(format!("invalid build record: {e}")))?;
         let pin = self.source.pin();
         let metadata: [u8; 32] = Sha256::digest(archive.manifest().core_metadata().raw()).into();
         if pin.file().kind()
@@ -377,17 +388,24 @@ impl<'root, 'config> RegistryBuildContinuation<'root, 'config> {
             pin.file().version(),
             self.depot.context.limits.metadata,
         )
-        .map_err(|_| RegistryDepotError::Build)?;
+        .map_err(|e| RegistryDepotError::Build(format!("project built metadata: {e}")))?;
         self.source.recheck_for(self.depot.root)?;
         self.depot.retained_bytes = self
             .depot
             .retained_bytes
             .checked_add(archive.size())
             .filter(|n| *n <= self.depot.context.limits.max_retained_bytes)
-            .ok_or(RegistryDepotError::Limit)?;
+            .ok_or_else(|| {
+                RegistryDepotError::Limit(format!(
+                    "max_retained_bytes ({} + {} > {})",
+                    self.depot.retained_bytes,
+                    archive.size(),
+                    self.depot.context.limits.max_retained_bytes
+                ))
+            })?;
         self.depot.charge(
             serde_json::to_vec(&record)
-                .map_err(|_| RegistryDepotError::Build)?
+                .map_err(|e| RegistryDepotError::Build(format!("serialize build record: {e}")))?
                 .len(),
         )?;
         let owner = RegistryMetadataOwner::Built(BuiltRegistryWheel {

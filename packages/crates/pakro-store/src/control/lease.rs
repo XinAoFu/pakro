@@ -68,8 +68,10 @@ impl StableLock {
     ) -> Result<Self> {
         validate_lock_parent(parent, name, uid)?;
         let pin = open_existing_readonly_regular(parent, name, uid)?;
+        let actual = FileIdentity::of(&pin)?;
+        let parent_id = FileIdentity::of(parent)?;
         ensure!(
-            FileIdentity::of(&pin)? == expected,
+            actual.device == parent_id.device && actual.inode == expected.inode,
             "stable lock identity changed"
         );
         let lock = Self(Arc::new(LockAnchor {
@@ -77,7 +79,7 @@ impl StableLock {
             name: name.into(),
             _pin: pin,
             uid,
-            identity: expected,
+            identity: actual,
         }));
         lock.check_binding()?;
         Ok(lock)

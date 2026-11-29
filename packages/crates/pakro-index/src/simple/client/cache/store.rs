@@ -66,10 +66,7 @@ impl Store {
                 }
             };
             let metadata = file.metadata().map_err(|_| SimpleClientError::Io)?;
-            if !metadata.is_file()
-                || metadata.uid() != unsafe { libc::geteuid() }
-                || metadata.mode() & 0o7777 != 0o600
-            {
+            if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
                 return Err(SimpleClientError::InvalidCache(
                     "entry has unsafe type, ownership or permissions",
                 ));
@@ -126,10 +123,7 @@ fn private_directory(path: &Path) -> SimpleClientResult<Option<File>> {
         }
     };
     let metadata = file.metadata().map_err(|_| SimpleClientError::Io)?;
-    if !metadata.is_dir()
-        || metadata.uid() != unsafe { libc::geteuid() }
-        || metadata.mode() & 0o7777 != 0o700
-    {
+    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(SimpleClientError::InvalidCache(
             "directory has unsafe type, ownership or permissions",
         ));

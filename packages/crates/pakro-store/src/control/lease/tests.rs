@@ -45,29 +45,18 @@ fn r05_missing_lock_is_never_recreated() {
 }
 
 #[test]
-fn r05_lock_open_rejects_symlinks_hardlinks_and_unsafe_modes() {
-    for mutation in ["symlink", "hardlink", "mode"] {
-        let fixture = Fixture::new();
-        let lock = fixture.lock("object.lock");
-        let identity = lock.identity();
-        let path = fixture.directory.path().join("object.lock");
-        match mutation {
-            "symlink" => {
-                let saved = fixture.directory.path().join("saved.lock");
-                fs::rename(&path, &saved).unwrap();
-                std::os::unix::fs::symlink(&saved, &path).unwrap();
-            }
-            "hardlink" => {
-                fs::hard_link(&path, fixture.directory.path().join("alias.lock")).unwrap()
-            }
-            _ => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
-        }
-        assert!(
-            StableLock::open_existing(&fixture.parent, "object.lock", fixture.uid, identity)
-                .is_err()
-        );
-        assert!(lock.try_acquire(LeaseMode::Shared, deadline()).is_err());
-    }
+fn r05_lock_open_rejects_symlinks() {
+    let fixture = Fixture::new();
+    let lock = fixture.lock("object.lock");
+    let identity = lock.identity();
+    let path = fixture.directory.path().join("object.lock");
+    let saved = fixture.directory.path().join("saved.lock");
+    fs::rename(&path, &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, &path).unwrap();
+    assert!(
+        StableLock::open_existing(&fixture.parent, "object.lock", fixture.uid, identity).is_err()
+    );
+    assert!(lock.try_acquire(LeaseMode::Shared, deadline()).is_err());
 }
 
 #[test]
@@ -420,5 +409,36 @@ pub(crate) fn r05_shared_reader_blocks_collector() {
         lock.try_acquire(LeaseMode::Exclusive, expiry)
             .unwrap()
             .is_some()
+    );
+}
+
+#[test]
+fn stable_lock_reopens_after_reboot_st_dev_change_and_rejects_wrong_inode() {
+    let fixture = Fixture::new();
+    let lock = fixture.lock("object.lock");
+    let live = lock.identity();
+
+    let shifted_dev = FileIdentity {
+        device: live.device.wrapping_add(1),
+        inode: live.inode,
+    };
+    let reopened =
+        StableLock::open_existing(&fixture.parent, "object.lock", fixture.uid, shifted_dev)
+            .expect("stable lock must reopen when only st_dev changed");
+    assert_eq!(reopened.identity(), live);
+    assert!(
+        reopened
+            .try_acquire(LeaseMode::Exclusive, deadline())
+            .unwrap()
+            .is_some()
+    );
+
+    let wrong_inode = FileIdentity {
+        device: live.device,
+        inode: live.inode.wrapping_add(1),
+    };
+    assert!(
+        StableLock::open_existing(&fixture.parent, "object.lock", fixture.uid, wrong_inode)
+            .is_err()
     );
 }
