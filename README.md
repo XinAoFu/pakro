@@ -4,17 +4,39 @@ Pakro 用一个共享库管理语言运行时、依赖包和项目选择。项�
 
 当前开发主线是 CPython：支持预编译 Python、官方源码构建与 Conda 来源（含 Conda + PyPI 混装与受控 C/C++/Rust 扩展构建），实现精确安装、目录选用、多项目共享依赖、统一精确锁（`schema = 7` 分图锁）、显式更新和项目关联管理。支持范围、平台证据及阶段结论以 [当前计划](docs/PLAN.md) 为准。
 
-## 使用逻辑
+## 安装与 Shell 接入
 
-开发者手动维护Pakro配置，Pakro负责读取、校验、安装和选用。用户项目的`pyproject.toml`与`requirements.txt`不作为依赖来源；第三方包自身的依赖和构建说明仍会读取。进入目录只选已有内容，缺项需要你明确执行安装。
+### 通过 Homebrew 安装（macOS Apple Silicon，推荐）
 
-先将本机构建的`pakro`放入PATH。在Zsh的启动配置中加入一次：
+```sh
+brew tap XinAoFu/pakro https://github.com/XinAoFu/pakro
+brew install pakro
+```
+
+> 若后续建立了独立 Tap 仓库 `XinAoFu/homebrew-tap`，也可直接使用 `brew install XinAoFu/tap/pakro`。
+
+### 通过 GitHub Release 预编译包安装（macOS Apple Silicon）
+
+从 [Releases](https://github.com/XinAoFu/pakro/releases) 下载 `pakro-v0.1.0-macos-arm64.tar.gz`，解压并将 `pakro` 放入 `PATH`（如 `~/.local/bin/pakro`）：
+
+```sh
+tar -xzf pakro-v0.1.0-macos-arm64.tar.gz
+install -m 755 pakro-v0.1.0-macos-arm64/pakro ~/.local/bin/pakro
+```
+
+### Shell 接入
+
+在 Zsh 启动配置（`~/.zshrc`）中加入一次：
 
 ```sh
 eval "$(pakro activate zsh)"
 ```
 
-Bash使用`pakro activate bash`。这是Shell接入，不是每个项目都要创建或激活一套环境。
+Bash 使用 `pakro activate bash`。这是 Shell 接入，不是每个项目都要创建或激活一套虚拟环境。
+
+## 使用逻辑
+
+开发者手动维护 Pakro 配置，Pakro 负责读取、校验、安装和选用。用户项目的 `pyproject.toml` 与 `requirements.txt` 不作为依赖来源；第三方包自身的依赖和构建说明仍会读取。进入目录只选已有内容，缺项需要你明确执行安装。
 
 在项目目录手动编写`pakro.toml`。下面展示配置格式，实际版本必须有匹配当前平台的制品；有多个发行build时需明确build：
 
@@ -128,13 +150,13 @@ pakro prune
 
 指定卸载和 `prune` 共用同一删除机制，按本机共享库、清单和当前项目登记工作，不要求当前项目配置可读；根级 `-n` 同样只预览。
 
-## 构建与项目文件
+## 从源码构建与项目文件
 
-当前从本地源码构建；独立发行下载入口和自更新尚未建立：
+如需从本地源码自行编译发行版：
 
 ```sh
-cargo build -p pakro --all-features --bin pakro
-./target/debug/pakro --help
+cargo build --profile serious -p pakro --all-features --bin pakro
+./target/serious/pakro --version
 ```
 
 | 路径 | 内容 |

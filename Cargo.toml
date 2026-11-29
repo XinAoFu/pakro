@@ -12,12 +12,14 @@ members = [
 
 [package]
 name = "pakro"
-version = "2026.10.3"
+version = "0.1.0"
 edition = "2024"
 description = "Shared language and package management for projects"
-authors = ["Jeff Dickey (@jdx)"]
+authors = ["XinAoFu", "Jeff Dickey (@jdx)"]
 readme = "README.md"
 license = "MIT"
+homepage = "https://github.com/XinAoFu/pakro"
+repository = "https://github.com/XinAoFu/pakro"
 keywords = ["pakro"]
 categories = ["command-line-utilities"]
 include = [
@@ -65,7 +67,8 @@ path = "src/main.rs"
 
 [profile.serious]
 inherits = "release"
-lto = true
+lto = "thin"
+strip = true
 panic = "abort"
 
 [profile.dev.package.backtrace]
