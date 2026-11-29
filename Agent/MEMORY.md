@@ -1,6 +1,6 @@
 # Pakro 跨 Agent 对话记忆总汇（唯一记忆文件）
 
-更新：2026-11-29 04:54:30 -05:00（America/New_York）。
+更新：2026-11-29 06:18:21 -05:00（America/New_York）。
 
 本文件是 Pakro 项目**唯一的跨 Agent 对话记忆汇总文件**，按**严格时间顺序**总结了用户在 **Codex、Claude Code CLI、Devin、Antigravity** 四个客户端中与本项目（含 2026-10-14 更名前的 `mise` 阶段）相关的全部 **31 个会话**。
 
@@ -28,17 +28,16 @@
 ### 2. 当前项目状态与未决阻塞项（截至 2026-11-29）
 
 - **最新进度**：
-  - 第四轮授权按 **3 → 5 → 4 → 7 → 6** 顺序的 **5 步已全部在 macOS arm64 完成并本地提交**（`2c6118bea` / `860943811` / `3d101a375` / `4ba61e794`，均未推送远端）。
-  - 2026-11-27 已按用户拍板完成**全仓大瘦身、历史测试清理、文档同步与本地提交（未推送远端）**：代码与测试清理提交 **`e1931f5b7`**，文档与记忆同步提交 **`64a587771`**；目前 `main` 领先 `origin/main` 共 **6 个本地提交**，均未推送。
-  - 2026-11-27 至 2026-11-29 巡检、真机 Bug 修复、装机清理、1–15 项不合理防御性断言全清理、报错体验改造、ComfyUI 真实大项目完整跑通以及装包进度条/摘要与 `pakro project ls` 精简均已完成并做**两笔本地提交**（未推送远端）：
-    1. **第一笔本地提交 `19d61732f`**：合并 5 处真机 bug 修复（macOS 跨重启 `st_dev` 锁死、`ls-remote --source pypi` 临时缓存权限、`pydantic` 历史 `.whl` 文件名、`max_retained_bytes`/`BuildBudget` 4 GiB→64 GiB、`shellingham` 历史坏 `requires-python` 单条跳过）、1–15 项防御性断言全清理，以及 `pakro-resolver`/`registry_depot`/`built.rs` 全流程报错明细改造。
+  - 第四轮授权按 **3 → 5 → 4 → 7 → 6** 顺序的 **5 步**、2026-11-27 **全仓大瘦身**、2026-11-28 至 2026-11-29 **真机 Bug 修复 / 1–15 项清理 / 报错体验与进度条改造 / ComfyUI 跑通 / `v0.1.0` 发行版打包**均已**推送到 GitHub `https://github.com/XinAoFu/pakro`**（含标签 `v0.1.0` 与 Release），并已上线 Homebrew Tap `https://github.com/XinAoFu/homebrew-tap`：
+    1. **提交 `19d61732f`**：合并 5 处真机 bug 修复（macOS 跨重启 `st_dev` 锁死、`ls-remote --source pypi` 临时缓存权限、`pydantic` 历史 `.whl` 文件名、`max_retained_bytes`/`BuildBudget` 4 GiB→64 GiB、`shellingham` 历史坏 `requires-python` 单条跳过）、1–15 项防御性断言全清理，以及 `pakro-resolver`/`registry_depot`/`built.rs` 全流程报错明细改造。
     2. **本机安装、Zsh 接入与旧工具全清**：卸载 Homebrew `uv` 并删除 `~/miniforge3`（8.2 GB）、两套 `uv`/`uvx`/`kimi-cli`、`mise`/`aube`/`pip` 缓存、`~/Library/Python` 及旧 `~/.local/share/pakro`（共释放约 **12 GiB**）；`~/.zshrc` 接入 `eval "$(pakro activate zsh)"`。
     3. **ComfyUI 实机验收通过**：`~/Projects/ComfyUI` 在 Python `3.12.15+20261013` 下自动安装全部 **85 个包（1.7 GiB）** 并写入 `pakro.lock`（83 KB）；目录自动切换生效，`torch: 2.15.0 mps: True`，`python main.py` 正常启动 ComfyUI 0.46.0 Web 服务（`http://127.0.0.1:8188`），切出目录后 `which python` 恢复为 `python not found`。
-    4. **第二笔本地提交 `78a3fabcd`（装包进度条/摘要 + `project ls` 精简）**：新增计数进度条与 `RegistryProgressTracker`（解析索引/下载 wheel/累计字节/`[i/N]` 解压复用/写锁全过程实时刷新与耗时摘要）；`pakro project ls` 精简为单行 `UUID  路径  python=3.12.15+20261013  packages=85  registered`（`project status` 同步精简）。
-    5. **第三笔本地提交与 `v0.1.0` 发行打包（已就绪，待 GitHub 认证后推送）**：`Cargo.toml` 升级至 `0.1.0` 并为 `serious` 发行配置启用 `lto = "thin"` + `strip = true`；编出 macOS arm64 发行二进制（38 MB，较普通 release 缩小 40%）及 `target/dist/pakro-v0.1.0-macos-arm64.tar.gz`（16 MB，SHA-256 `c67bac6b4c9add3b994403199cce3544a26917f2be3a637c2649ef5e4b06c2f5`）；新增 `Formula/pakro.rb`（`ruby -c` 通过）、更新 `README.md` 安装指引、`cargo check --workspace --all-features --all-targets` 0 错误 0 警告并本地打好 `v0.1.0` 标签。
+    4. **提交 `78a3fabcd`（装包进度条/摘要 + `project ls` 精简）**：新增计数进度条与 `RegistryProgressTracker`（解析索引/下载 wheel/累计字节/`[i/N]` 解压复用/写锁全过程实时刷新与耗时摘要）；`pakro project ls` 精简为单行 `UUID  路径  python=3.12.15+20261013  packages=85  registered`（`project status` 同步精简）。
+    5. **提交 `b42ef2333` 与 `v0.1.0` 正式发布 + Homebrew Tap 上线**：`Cargo.toml` 升级至 `0.1.0`（`serious` 配置启用 `lto = "thin"` + `strip = true`），编出 macOS arm64 发行二进制（38 MB）及 `pakro-v0.1.0-macos-arm64.tar.gz`（16 MB，SHA-256 `c67bac6b4c9add3b994403199cce3544a26917f2be3a637c2649ef5e4b06c2f5`）；源码与 `v0.1.0` 已推送至 `XinAoFu/pakro`，GitHub Release `v0.1.0` 已上传预编译包与校验文件；已创建公开仓库 `XinAoFu/homebrew-tap`（`e4010f4`）放置 `Formula/pakro.rb`；本机实测 `brew install XinAoFu/tap/pakro`（1 秒安装至 `/opt/homebrew/Cellar/pakro/0.1.0`）、`brew test XinAoFu/tap/pakro`、`/opt/homebrew/bin/pakro --version`（`0.1.0 macos-arm64 (2026-11-29)`）与 `pakro project ls` 全部通过。
     6. 工程小遗留：`cargo fmt --all -- --check` 尚有格式未统一；`.github/workflows/test.yml` 的 `e2e` 模式仍调用已删除的 `tests/e2e/run_test`；`e1931f5b7` 留下的若干老 `r06_*`/`python_wheel_source` 废弃测试尚未清理；远端腾讯云临时目录与本机 Docker 容器/镜像需另行核对清理。
 - **当前待决事项**：
-  1. 用户已授权推送 `main` 到 GitHub、发布 `v0.1.0` 发行包并支持 Homebrew 下载，但本机 `osxkeychain` 中的 GitHub 凭据已失效（`git push --dry-run` 报 `Invalid username or token`），且未安装 `gh` / 无 GitHub SSH 密钥；待用户刷新 GitHub 登录态后，即可推送 `main` + `v0.1.0`、上传 `target/dist/pakro-v0.1.0-macos-arm64.tar.gz` 至 GitHub Release `v0.1.0`（可选同步 `XinAoFu/homebrew-tap`），并实测 `brew install`。
+  1. 本机目前同时存在 `~/.local/bin/pakro` 与 Homebrew 安装的 `/opt/homebrew/bin/pakro`（两者同为 `0.1.0`，`~/.local/bin` 在 `PATH` 中靠前），用户可自行决定是否删除 `~/.local/bin/pakro` 统一改由 Homebrew 升级维护。
+  2. Python 阶段（macOS arm64）已发布 `v0.1.0`，后续待用户决定下一阶段重点（如 Linux 发行包、自动发布工作流，或按产品顺序开启 Java/Node 规划）。
 
 ---
 
@@ -76,7 +75,7 @@
 | 28 | 2026-11-08 01:45 -05:00 | 2026-11-09 19:30 -05:00 | Devin | `claude-opus-5-5-max` | 用户 15 / 助手 14 | 监理 check/coding 第二、三轮、拍板删除简化与建 GitHub 仓库 | `sparkling-alto` |
 | 29 | 2026-11-12 00:24 -05:00 | 2026-11-12 00:24 -05:00 | Devin | `swe-2-high` | 用户 1 / 助手 0 | 请求检查项目状态（发出后中断，无回复） | `sustaining-river` |
 | 30 | 2026-11-21 03:44 -05:00 | 2026-11-27 09:03 -05:00 | Antigravity | `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` → `Claude Opus 5.5 (High)` → `Gemini 4 Neon (XHigh)` | 用户 17 / 助手 17 | 全仓检查、汇总记忆、打通第 4–5 步提交、任务 10–13 审计及全仓瘦身/清 tests/文档同步本地提交 | `dee23633` |
-| 31 | 2026-11-27 09:12 -05:00 | 2026-11-29 04:54 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 用户 15 / 助手 15 | 巡检、修五处真机 bug、全清断言、跑通 ComfyUI、补进度条/摘要与 `project ls` 精简，并打好 `v0.1.0` 发行包与 Homebrew Formula（待刷新 GitHub 凭据后推送发布） | `d30678ec` |
+| 31 | 2026-11-27 09:12 -05:00 | 2026-11-29 06:18 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 用户 17 / 助手 17 | 巡检、修五处真机 bug、全清断言、跑通 ComfyUI、补进度条/摘要与 `project ls` 精简，并正式发布 `v0.1.0` GitHub Release、推送源码及上线 `XinAoFu/homebrew-tap`（实测 `brew install` 通过） | `d30678ec` |
 
 ---
 
@@ -352,8 +351,8 @@
   - **11-27 08:59–09:03（`Gemini 4 Neon (XHigh)`）**：用户授权本地 `git commit`、清理 `tests/` 历史废弃文件并同步更新 `docs/PLAN.md`、`docs/执行记录.md` 与 `README.md`（未授权 `git push`）；已清理 `tests/`（585 → 34 文件，验证保留素材单测 4/4 通过且全仓检查 0 错误 0 警告）、完成代码与测试清理本地提交 **`e1931f5b7`**，随后同步更新四份文档并本地提交。
 - **未决项**：本地 `main` 分支包含第四轮与本次全仓瘦身的本地提交（均未推送远端），待用户决定是否执行 `git push` 及下一步工作重点。
 
-#### #31 | 2026-11-27 09:12 -05:00 → 2026-11-29 04:54 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 巡检、修五处真机 bug、全清断言、跑通 ComfyUI、补进度条/摘要与 `project ls` 精简，并打好 `v0.1.0` 发行包与 Homebrew Formula（待刷新 GitHub 凭据后推送发布）
-- **会话 ID**：`d30678ec-e17e-4cdd-b4c9-87f40eadd48b`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 15 / 助手 15
+#### #31 | 2026-11-27 09:12 -05:00 → 2026-11-29 06:18 -05:00 | Antigravity | `Gemini 4 Neon (XHigh)` | 巡检、修五处真机 bug、全清断言、跑通 ComfyUI、补进度条/摘要与 `project ls` 精简，并正式发布 `v0.1.0` GitHub Release、推送源码及上线 `XinAoFu/homebrew-tap`
+- **会话 ID**：`d30678ec-e17e-4cdd-b4c9-87f40eadd48b`｜**目录**：`/Users/fuxinao/文件/project/pakro`｜**轮次**：用户 17 / 助手 17
 - **核心讨论**：
   - 11-27 09:12–11:06：巡检项目现状；用户要求编译安装 `pakro` 并全量清除本机其他 Python 包管理工具（`conda`/`uv`/`mise` 等）。装机试读旧库抓出 macOS 跨重启 `st_dev` 锁死 bug，用户拍板“先修 bug，再接入终端，删除范围就是全删”。
   - 11-28 03:07–10:02：用户要求找综合性 Python 大项目自行跑命令试用 `pakro`；交付 ComfyUI 方案后，用户在第 2 步先后抓出 `ls-remote --source pypi` 临时目录 `0755` 权限报错与 `pydantic` 历史 `.whl` 整页报错。用户拍板取消不合规 `.whl` 整页报错规则，并要求盘点全仓剩余不合理防御性断言。
@@ -363,7 +362,7 @@
   - 11-29 02:44–02:49：用户重跑 ComfyUI `time pakro install`，新报错精准定位到 `shellingham: invalid candidate policy input`。核查 PyPI 确认 `shellingham-1.0.0.dev0`（2018 年）带有非法 `"requires-python": ">= '2.7'"`，`candidate_policy.rs` 逐条校验整个包页时遇单条坏记录直接判死整个包；随即按第 4 项“单条畸形历史记录跳过”原则修复并补回归测试，重编重装 release 版。
   - 11-29 02:59–03:02：用户重跑 ComfyUI 安装全部成功（85 包 / 1.7 GiB / 83 KB `pakro.lock`），暴露装包全程静默无进度条与 `pakro project ls` 刷屏两项体验问题。
   - 11-29 04:02–04:14：用户实测验证 `torch: 2.15.0 mps: True`、`python main.py` 正常启动 ComfyUI 0.46.0 Web 服务且切目录秒级自动切换生效；用户授权先本地提交（`19d61732f`），再补齐装包实时进度条/完成摘要与 `pakro project ls` 精简显示并测试后做第二笔本地提交（`78a3fabcd`），同时询问 `pakro` 安装路径、共享库结构与 `g-<uuidv7>` 命名缘由。
-  - 11-29 04:46–04:54：用户宣布 Python 部分完成，要求整理发行编译版、提供 Homebrew 下载并将源码推到 GitHub。实测 `git push --dry-run` 发现 `osxkeychain` 中保存的 GitHub 凭据已失效且未装 `gh`/无 GitHub SSH 密钥；已完成全部本地发行准备（升级 `0.1.0`、编出 38 MB 精简二进制与 16 MB 发行压缩包、编写校验 `Formula/pakro.rb`、更新 `README.md` 并本地提交打标签 `v0.1.0`），等待用户刷新 GitHub 登录态后完成推送与 Release/Tap 发布。
+  - 11-29 04:46–06:18：用户宣布 Python 部分完成，要求整理发行编译版、提供 Homebrew 下载并将源码推到 GitHub。先完成全部本地发行准备（升级 `0.1.0`、编出 38 MB 精简二进制与 16 MB 发行压缩包、编写 `Formula/pakro.rb`、本地提交 `b42ef2333` 并打 `v0.1.0`）；协助用户通过 `gh auth login` 切换至正确的 `@XinAoFu` 账号登录后，按用户拍板完成源码与 `v0.1.0` 推送、GitHub Release `v0.1.0` 上传、新建公开仓库 `XinAoFu/homebrew-tap`，并在本机实测 `brew install XinAoFu/tap/pakro` 与 `brew test` 全部通过。
 - **产出与结果**：
   - **五处真机 Bug 修复（本地未提交）**：① macOS 跨重启 `st_dev` 锁死（`pakro-store` + `language/publication.rs` + `reclaim/object.rs`）；② `ls-remote --source pypi` 临时目录权限（`remote_packages.rs:27` 补 `.join("simple")`）；③ `pydantic` 历史 `.whl` 改为归入 `HistoricalFormat` 跳过（`simple/facts.rs`）；④ `RegistryDepotLimits::default().max_retained_bytes` 与 `BuildBudget` 累计/复制字节上限由 `4 GiB` 提至 `64 GiB`；⑤ `candidate_policy.rs` 遇到单条历史文件无法解析的 `requires-python`/版本号/wheel 标签时仅跳过该条文件，不再整包失败（并补 `malformed_historical_requires_python_skips_only_that_file` 回归测试）。
   - **装机、接入 Zsh 与全量清除旧工具**：安装 release 版至 `/Users/fuxinao/.local/bin/pakro`、切换 `~/.zshrc` 为 `eval "$(pakro activate zsh)"` 并删除 `miniforge3`、两套 `uv`/`kimi-cli`、`mise`/`aube`/`pip` 缓存、`~/Library/Python` 及旧 `~/.local/share/pakro`（共释放约 12 GiB）。
@@ -377,8 +376,8 @@
     - `pakro-resolver`（`python_native.rs`、`provider.rs`、`active_policy.rs`）：新增迭代版 `explain_no_solution` 将 PubGrub 冲突树翻译为真实包名、版本与约束条件；所有 `Limit` 标明具体预算上限项名。
     - `pakro`（`registry_depot.rs`、`built.rs`）：`NoSolution` 结合求解器冲突明细、Conda 固定版本说明及索引原始文件回查，直接给出 `Requires-Python` 要求、当前 Python 版本与最新兼容版本提示、yanked 或无当前平台 wheel 原因；`Limit`/`InvalidRoot`/`CandidatePolicy`/`Build` 及项目获取/文件下载/wheel 检查/元数据编译失败全部带上包名、文件名和具体数值，且不泄露含 token 的 URL 或远端 HTTP 正文。
   - **新增装包实时进度条、完成摘要与 `pakro project ls` 精简显示**：`progress_report.rs`/`multi_progress_report.rs` 新增计数型进度条；`registry_depot.rs`/`layouts.rs`/`programs/python.rs` 补齐解析索引、下载 wheel/字节数、`[i/N]` 复用或解压、布局生成及最终耗时摘要；`query/projects.rs` 与 `cli/src/commands/project.rs` 将 `project ls` 精简为单行版本+包数格式。
-  - **三笔本地提交与 `v0.1.0` 发行产物**：第一笔 `19d61732f`（65 文件）；第二笔 `78a3fabcd`（12 文件，进度条/摘要 + `project ls` 精简）；第三笔为 `v0.1.0` 版本号、`Formula/pakro.rb`、`README.md` 与文档同步并打标签 `v0.1.0`。发行产物位于 `target/dist/pakro-v0.1.0-macos-arm64.tar.gz`（16 MB，SHA-256 `c67bac6b4c9add3b994403199cce3544a26917f2be3a637c2649ef5e4b06c2f5`），同时已将 `0.1.0` 覆盖安装至 `/Users/fuxinao/.local/bin/pakro`。
-- **未决项**：本机 GitHub 推送凭据已失效；待用户刷新 GitHub 登录态（如 `gh auth login` 或更新钥匙串 PAT）后，即可推送 `main` 与 `v0.1.0`、发布 GitHub Release `v0.1.0` 并验证 `brew install`。
+  - **正式发布与 Homebrew 实测**：`main` 与 `v0.1.0` 已推送至 `https://github.com/XinAoFu/pakro`；GitHub Release `https://github.com/XinAoFu/pakro/releases/tag/v0.1.0` 已上传 16 MB 预编译压缩包（SHA-256 `c67bac6b4c9add3b994403199cce3544a26917f2be3a637c2649ef5e4b06c2f5`）及校验文件；公开 Tap `https://github.com/XinAoFu/homebrew-tap`（`e4010f4`）已上线；本机实测 `brew install XinAoFu/tap/pakro`（1 秒安装至 `/opt/homebrew/Cellar/pakro/0.1.0`）、`brew test XinAoFu/tap/pakro` 与 `/opt/homebrew/bin/pakro project ls` 全部通过。
+- **未决项**：本机 `~/.local/bin/pakro` 与 `/opt/homebrew/bin/pakro` 同时存在（同为 `0.1.0`），用户可按需决定是否删掉 `~/.local/bin/pakro` 统一由 Homebrew 维护；后续待用户决定下一阶段方向。
 
 ---
 

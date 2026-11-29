@@ -9,11 +9,15 @@ Pakro 用一个共享库管理语言运行时、依赖包和项目选择。项�
 ### 通过 Homebrew 安装（macOS Apple Silicon，推荐）
 
 ```sh
-brew tap XinAoFu/pakro https://github.com/XinAoFu/pakro
-brew install pakro
+brew install XinAoFu/tap/pakro
 ```
 
-> 若后续建立了独立 Tap 仓库 `XinAoFu/homebrew-tap`，也可直接使用 `brew install XinAoFu/tap/pakro`。
+也可以先添加 Tap 再安装：
+
+```sh
+brew tap XinAoFu/tap
+brew install pakro
+```
 
 ### 通过 GitHub Release 预编译包安装（macOS Apple Silicon）
 
